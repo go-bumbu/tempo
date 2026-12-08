@@ -658,6 +658,8 @@ var (
 	est    = time.FixedZone("EST", -5*3600)
 	edt    = time.FixedZone("EDT", -4*3600)
 	minus1 = time.FixedZone("-01", -3600)
+	minus3 = time.FixedZone("-03", -3*3600)
+	minus4 = time.FixedZone("-04", -4*3600)
 )
 
 // TestTriggerFiresAfterADaylightSavingGap pins that a search starting in the
@@ -715,6 +717,83 @@ func TestTriggerFiresAfterADaylightSavingGap(t *testing.T) {
 				name:    "a cron with no fire after the change still expires",
 				cron:    "0 */5 1 8 3 ? 2026",
 				from:    time.Date(2026, 3, 8, 1, 55, 0, 0, est),
+				expired: true,
+			},
+			loc: newYork,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
+// TestTriggerFiresInARepeatedHour pins that a search starting in the second
+// pass of an hour that a change repeats fires in that pass. West of UTC,
+// go-quartz puts a wall time of the repeated hour in its first pass, before
+// the time it searched from, and reports expired. A run that goes on from the
+// first pass does not fire the hour again.
+func TestTriggerFiresInARepeatedHour(t *testing.T) {
+	newYork := loadLocation(t, "America/New_York")
+	santiago := loadLocation(t, "America/Santiago")
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// New York repeats 01:00 to 02:00, EDT then EST, on 2026-11-01.
+			fireCase: fireCase{
+				name: "every 5 minutes",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 11, 1, 1, 0, 0, 0, est),
+				want: []time.Time{time.Date(2026, 11, 1, 1, 5, 0, 0, est), time.Date(2026, 11, 1, 1, 10, 0, 0, est)},
+			},
+			loc: newYork,
+		},
+		{
+			// From the last fire of the repeated hour, the next is after it.
+			fireCase: fireCase{
+				name: "every 5 minutes from the end of the hour",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 11, 1, 1, 55, 0, 0, est),
+				want: []time.Time{time.Date(2026, 11, 1, 2, 0, 0, 0, est)},
+			},
+			loc: newYork,
+		},
+		{
+			fireCase: fireCase{
+				name: "every 5 minutes from the first pass",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 11, 1, 1, 50, 0, 0, edt),
+				want: []time.Time{time.Date(2026, 11, 1, 1, 55, 0, 0, edt), time.Date(2026, 11, 1, 2, 0, 0, 0, est)},
+			},
+			loc: newYork,
+		},
+		{
+			// Santiago repeats 23:00 to 24:00, -03 then -04, on 2026-04-04.
+			fireCase: fireCase{
+				name: "every minute before midnight",
+				cron: "0 * * * * ?",
+				from: time.Date(2026, 4, 4, 23, 0, 0, 0, minus4),
+				want: []time.Time{time.Date(2026, 4, 4, 23, 1, 0, 0, minus4)},
+			},
+			loc: santiago,
+		},
+		{
+			fireCase: fireCase{
+				name: "every minute from the first pass",
+				cron: "0 * * * * ?",
+				from: time.Date(2026, 4, 4, 23, 59, 0, 0, minus3),
+				want: []time.Time{time.Date(2026, 4, 5, 0, 0, 0, 0, minus4)},
+			},
+			loc: santiago,
+		},
+		{
+			fireCase: fireCase{
+				name:    "a cron with no fire left in the hour still expires",
+				cron:    "0 */5 1 1 11 ? 2026",
+				from:    time.Date(2026, 11, 1, 1, 55, 0, 0, est),
 				expired: true,
 			},
 			loc: newYork,

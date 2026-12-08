@@ -228,26 +228,43 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // again where daylight saving makes go-quartz report expired while the cron
 // has fires left. go-quartz builds each fire with time.Date, which, west of
 // UTC, puts a wall time that a change skips one delta early, the length of
-// the gap. From within that delta before the change, such a fire is at or
-// before from, and go-quartz reports expired: New York `*/5` from 01:55 EST
-// on 2026-03-08 asks for 02:00, which time.Date makes 01:00 EST.
+// the gap, and a wall time that a change repeats in its first pass. From
+// within the delta before a gap, or within the second pass of a repeated
+// delta, such a fire is at or before from, and go-quartz reports expired: in
+// New York, `*/5` from 01:55 EST on 2026-03-08 asks for 02:00, which time.Date
+// makes 01:00 EST, and from 01:00 EST on 2026-11-01 asks for 01:05, which it
+// makes 01:05 EDT.
 //
-// When go-quartz reports expired, or returns a fire at or before from, and
-// from is within the last delta before a change that skips delta (see
-// beforeGap), the search goes on from the change, which fires itself when the
-// cron names it. It searches again once only and returns what go-quartz
-// returns then; NextFireTime refuses a fire at or before from as expired, so
-// a cron with no fire left still expires.
+// When go-quartz reports expired, or returns a fire at or before from, it
+// searches again once:
+//   - when from is within the delta before a change that skips delta (see
+//     beforeGap), from the change, which fires itself when the cron names it;
+//   - when from is within the second pass of a change that repeats delta (see
+//     inRepeat), from the same wall time in the first pass, from - delta, and
+//     moves a fire go-quartz puts in the first pass on by delta, into the
+//     second. A search from the first pass does not get here: its fires go on
+//     from the end of the second pass, as the wall clock never goes back.
+//
+// It returns what go-quartz returns then; NextFireTime refuses a fire at or
+// before from as expired, so a cron with no fire left still expires.
 func (t *cronTrigger) quartzNext(from int64) (int64, error) {
 	next, err := t.quartz.NextFireTime(from)
 	if err == nil && next > from {
 		return next, nil
 	}
-	if change, ok := beforeGap(time.Unix(0, from).In(t.loc)); ok {
+	at := time.Unix(0, from).In(t.loc)
+	if change, ok := beforeGap(at); ok {
 		if t.firesAt(change) {
 			return change.UnixNano(), nil
 		}
 		return t.quartz.NextFireTime(change.UnixNano())
+	}
+	if change, delta, ok := inRepeat(at); ok {
+		next, err := t.quartz.NextFireTime(from - int64(delta))
+		if err == nil && next < change.UnixNano() {
+			next += int64(delta)
+		}
+		return next, err
 	}
 	return next, err
 }
@@ -265,6 +282,21 @@ func beforeGap(at time.Time) (time.Time, bool) {
 	_, after := change.Zone()
 	delta := time.Duration(after-before) * time.Second
 	return change, delta > 0 && !at.Before(change.Add(-delta))
+}
+
+// inRepeat returns the last daylight saving change at or before at, in at's
+// location, and delta, the wall time it repeats, and reports whether it
+// repeats wall time and at is within the second pass of it: for a change that
+// moves clocks back by delta, at is in [change, change + delta).
+func inRepeat(at time.Time) (time.Time, time.Duration, bool) {
+	change, _ := at.ZoneBounds()
+	if change.IsZero() {
+		return change, 0, false
+	}
+	_, before := change.Add(-time.Nanosecond).Zone()
+	_, after := at.Zone()
+	delta := time.Duration(before-after) * time.Second
+	return change, delta, delta > 0 && at.Before(change.Add(delta))
 }
 
 // mayHaveSkipped reports whether go-quartz may have skipped days of the week
