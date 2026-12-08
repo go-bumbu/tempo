@@ -159,10 +159,11 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   up to Saturday plus Sunday: `5-7` is stored as `6-7,1` (Fri, Sat, Sun) and
   `0-7` as `1-7`. With a step, the step counts from the Unix start and the
   range is stored as a list: `1-7/2` becomes `2,4,6,1` (Mon, Wed, Fri, Sun).
-  `SUN` at the start of such a range opens the week, as 0 does: `SUN-7` and
-  `SUN-SUN` are every day, and `SUN-7/2` is stored as `1,3,5,7` (Sun, Tue,
-  Thu, Sat). A range that starts with 7, such as `7-7` or `7-SUN`, is Sunday
-  only. Wrapping ranges such as `5-2` are refused.
+  `SUN` at the start of a range that ends in 7 opens the week, as 0 does:
+  `SUN-7` is every day, and `SUN-7/2` is stored as `1,3,5,7` (Sun, Tue, Thu,
+  Sat). A range that starts with 7 or has `SUN` at both ends, such as `7-7`,
+  `7-SUN`, `SUN-SUN` or `SUN-SUN/2`, is Sunday only. Wrapping ranges such as
+  `5-2` are refused.
 - A step from a single day is not the same as a step on a range to 7: `1/2`
   is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
   Sunday.

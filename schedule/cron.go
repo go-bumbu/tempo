@@ -30,17 +30,18 @@ const MaxCronYear = 2261
 // The day-of-week translation covers what Unix cron itself can express: plain
 // numbers, lists, ranges and steps. Numbers are translated; wildcards and named
 // days are left alone, except in a range whose end is a number that reads as 7,
-// such as 7 or 07, or SUN, and whose start is not 7. Quartz counts Sunday first,
-// so such a range is rewritten, with SUN at the end counting as 7 and SUN at the
-// start as 0: "5-7" becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1", and "0-SUN"
-// and "SUN-7" become "1-7". With a step it is expanded to day numbers, a named
-// start included: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2"
-// becomes "1,3,5,7". "7-7" and "7-SUN" stay Sunday only. Quartz-only tokens —
-// "L" for the last such day of the month, "5L", "1#2" for the second
-// occurrence — are passed through as-is, so a 5-field expression carrying one
-// keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2" fires on the
-// second Sunday, not the second Monday a Unix reader would expect. Write the
-// full 6-field Quartz form when using those tokens.
+// such as 7 or 07, or SUN, and whose start is neither such a number nor, when
+// the end is SUN, SUN too. Quartz counts Sunday first, so such a range is
+// rewritten, with SUN at the end counting as 7 and SUN at the start as 0:
+// "5-7" becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1", and "0-SUN" and "SUN-7"
+// become "1-7". With a step it is expanded to day numbers, a named start
+// included: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
+// "1,3,5,7". "7-7", "7-SUN" and "SUN-SUN" stay Sunday only, with a step too.
+// Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
+// the second occurrence — are passed through as-is, so a 5-field expression
+// carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2"
+// fires on the second Sunday, not the second Monday a Unix reader would
+// expect. Write the full 6-field Quartz form when using those tokens.
 func NormalizeCron(expr string) string {
 	expr = strings.TrimSpace(expr)
 	fields := strings.Fields(expr)
@@ -68,21 +69,22 @@ func translateDayOfWeek(field string) string {
 // go-quartz then rejects.
 //
 // The exception is a range whose end is spelled 7 or SUN (see isSeventhDay)
-// and whose start is not 7. It cannot keep its shape, because Quartz counts
-// Sunday as 1, the first day. SUN at its start opens the week, as 0 does.
-// Without a step it becomes the range up to Saturday plus Sunday, and a named
-// start other than SUN is kept: "5-7" becomes "6-7,1", "SAT-SUN" becomes
-// "SAT-7,1", and "0-7", "0-SUN", "SUN-7" and "SUN-SUN" become "1-7". With a
-// step it is expanded to its days, counting from the Unix start, so a named
-// start becomes a number too: "1-7/2" and "MON-7/2" both become "2,4,6,1", and
-// "SUN-7/2" becomes "1,3,5,7". When the start or step cannot be expanded, the
-// element gets the plain translation and go-quartz rejects it. A range with
-// Sunday spelled 7 at its start and 7 or SUN at its end also gets the plain
-// translation and stays Sunday only.
+// and whose start is not. It cannot keep its shape, because Quartz counts
+// Sunday as 1, the first day. SUN at the start of a range whose end is a
+// number that reads as 7 (see readsAsSeven) opens the week, as 0 does. Without
+// a step it becomes the range up to Saturday plus Sunday, and a named start
+// other than SUN is kept: "5-7" becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1",
+// and "0-7", "0-SUN" and "SUN-7" become "1-7". With a step it is expanded to
+// its days, counting from the Unix start, so a named start becomes a number
+// too: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
+// "1,3,5,7". When the start or step cannot be expanded, the element gets the
+// plain translation and go-quartz rejects it. A range with Sunday spelled 7 at
+// its start, or SUN at both ends, also gets the plain translation and stays
+// Sunday only: "7-7", "7-SUN", "SUN-SUN" and "SUN-SUN/2".
 func translateDayPart(part string) string {
 	base, step, hasStep := strings.Cut(part, "/")
 	start, end, isRange := strings.Cut(base, "-")
-	if isRange && isSeventhDay(end) && strings.EqualFold(start, "SUN") {
+	if isRange && readsAsSeven(end) && strings.EqualFold(start, "SUN") {
 		start = "0" // SUN opens the week here, as 0 does
 	}
 	if isRange && isSeventhDay(end) && !isSeventhDay(start) {
@@ -108,14 +110,17 @@ func translateDayPart(part string) string {
 }
 
 // isSeventhDay reports whether s spells Sunday as the last day of the Unix
-// week: a number that reads as 7, such as 7 or 07, or SUN. SUN at the start of
-// a range is 0 instead (see translateDayPart), so "SUN-SUN" is every day, while
-// "7-7" and "7-SUN" are Sunday only.
+// week: a number that reads as 7 (see readsAsSeven), or SUN. SUN at the start
+// of a range whose end reads as 7 is 0 instead (see translateDayPart), so
+// "SUN-7" is every day, while "7-7", "7-SUN" and "SUN-SUN" are Sunday only.
 func isSeventhDay(s string) bool {
-	if n, err := strconv.Atoi(s); err == nil {
-		return n == 7
-	}
-	return strings.EqualFold(s, "SUN")
+	return readsAsSeven(s) || strings.EqualFold(s, "SUN")
+}
+
+// readsAsSeven reports whether s is a number that reads as 7, such as 7 or 07.
+func readsAsSeven(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n == 7
 }
 
 // unixDayNames holds the day names in Unix order, Sunday at 0.
