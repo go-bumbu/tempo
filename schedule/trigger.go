@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,10 +25,13 @@ import (
 // of the month of a fire that may follow such a skip.
 //
 // go-quartz skips months for d#5, the fifth d of a month, so cronTrigger asks
-// it for every d (see fifth). On a W day that is not the day the cron names,
-// go-quartz skips the rest of the day, so cronTrigger takes those fires from
-// the cron with day of month `*` (see everyDay). It takes the other days of L,
-// W and # from go-quartz unchecked.
+// it for every d (see fifth). For nW, go-quartz skips a month whose W day is
+// the 1st when it enters it from a month the cron does not name, and on a W
+// day that is not the nth it skips the rest of the day, so cronTrigger
+// computes the W day itself (see nearest). On an LW day that is not the last
+// day of the month, go-quartz skips the rest of the day too, so cronTrigger
+// takes those fires from the cron with day of month `*` (see everyDay). It
+// takes the other days of L, LW and # from go-quartz unchecked.
 //
 // go-quartz bounds an hour field of `*` or `?` at 59, so after 23:00 it fires
 // at 00:00 the next day, a date it has not checked: `0 0 * L * ?` fires on
@@ -48,17 +52,21 @@ type cronTrigger struct {
 	// (see fifth), and an hour field of `*` or `?` holds 0 to 23, as
 	// go-quartz is asked for them. A nil set takes every value: `*` and `?`,
 	// a year field the cron does not have, and a field using L or W, or #
-	// other than d#5. cronTrigger does not check the days of those fields,
-	// and takes go-quartz's.
+	// other than d#5. cronTrigger does not check the days of those fields:
+	// it takes go-quartz's, except for nW, whose days it computes (see
+	// nearest).
 	fields [7]valueSet
 	// fifth is set for a cron whose day-of-week field is d#5. go-quartz gets
 	// d#5 wrong, so quartz is built from the cron with d in its place, and
 	// onDate takes only days from the 29th on: the fifth d of a month.
 	fifth bool
+	// nearest is n for a cron whose day-of-month field is nW, and 0 for any
+	// other. go-quartz gets the W day wrong, so NextFireTime computes it
+	// (see nextOnWDay) and does not ask quartz.
+	nearest int
 	// everyDay is set for a cron whose day-of-month field uses W: go-quartz's
 	// CronTrigger for the cron quartz is built from, with day of month `*`,
-	// which supplies the fires of a W day after a time on it (see
-	// laterOnWDay).
+	// which supplies the fires of a W day (see nextOnWDay and laterOnWDay).
 	everyDay    quartz.Trigger
 	description string // go-quartz's description of the cron as written
 }
@@ -124,6 +132,10 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 		if t.everyDay, err = quartz.NewCronTriggerWithLoc(strings.Join(daily, " "), loc); err != nil {
 			return nil, err
 		}
+		// go-quartz took the field, so it is LW, or nW with n from 1 to 31.
+		if n, nErr := strconv.Atoi(strings.TrimSuffix(tokens[3], "W")); nErr == nil {
+			t.nearest = n
+		}
 	}
 	for i, token := range tokens {
 		c := cronFields[i]
@@ -167,10 +179,15 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // past which fire times wrap. Every search starts later than the one before,
 // so the year limit ends the search.
 //
-// Before all that, for a cron whose day-of-month field uses W, it returns the
+// Before all that, for a cron whose day-of-month field is LW, it returns the
 // fire after the time searched from on the same day, when that day is the
-// cron's W day and go-quartz missed the fire (see laterOnWDay).
+// cron's LW day and go-quartz missed the fire (see laterOnWDay). For a cron
+// whose day-of-month field is nW, it does not ask go-quartz for the date, and
+// computes the fire itself (see nextOnWDay).
 func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
+	if t.nearest != 0 {
+		return t.nextOnWDay(prev)
+	}
 	from := prev
 	for {
 		next, err := t.quartz.NextFireTime(from)
@@ -223,14 +240,67 @@ func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bo
 	return t.fields[5] != nil && from < first.UnixNano() && first.UnixNano() < next
 }
 
+// nextOnWDay returns the first fire after from for a cron whose day-of-month
+// field is nW: the first fire of the cron with day of month `*` (everyDay)
+// after from on a W day (see nearestWeekday) of a month and year the cron
+// names. go-quartz gets the W day wrong: when it enters a month from one the
+// cron does not name and the W day of that month is the 1st, it skips the
+// month, and on a W day that is not the nth, as Friday the 14th for 15W, it
+// skips the rest of the day. It returns quartz.ErrTriggerExpired when no W day
+// up to MaxCronYear has a fire after from.
+func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
+	at := time.Unix(0, from).In(t.loc)
+	// month only counts months, so it is in UTC, which has no daylight saving.
+	for month := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC); month.Year() <= MaxCronYear; month = month.AddDate(0, 1, 0) {
+		if !t.fields[6].has(month.Year()) || !t.fields[4].has(int(month.Month())) {
+			continue
+		}
+		wDay := time.Date(month.Year(), month.Month(), nearestWeekday(month.Year(), month.Month(), t.nearest), 12, 0, 0, 0, t.loc)
+		// The search starts at the last instant before the W day, or at from
+		// when that is later: in the W day, or after it.
+		start := max(dayAfter(wDay.AddDate(0, 0, -1)).UnixNano()-1, from)
+		next, err := t.everyDay.NextFireTime(start)
+		if err == nil && next > from && sameDate(time.Unix(0, next).In(t.loc), wDay) {
+			return next, nil
+		}
+	}
+	return 0, quartz.ErrTriggerExpired
+}
+
+// nearestWeekday returns the day of the month that nW names in month of year,
+// as Quartz and go-quartz read it: the weekday nearest the nth, or nearest the
+// last day when the month has fewer than n days, never in another month. A
+// Saturday moves back to the Friday and a Sunday on to the Monday, unless that
+// leaves the month: Saturday the 1st moves on to Monday the 3rd, and a Sunday
+// that is the last day back to the Friday.
+func nearestWeekday(year int, month time.Month, n int) int {
+	last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	day := min(n, last)
+	switch time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Weekday() {
+	case time.Saturday:
+		if day == 1 {
+			return 3
+		}
+		return day - 1
+	case time.Sunday:
+		if day == last {
+			return day - 2
+		}
+		return day + 1
+	}
+	return day
+}
+
 // laterOnWDay returns the first fire after from on from's date, for a cron
-// whose day-of-month field uses W, when that date is its W day and go-quartz's
+// whose day-of-month field is LW, when that date is its W day and go-quartz's
 // fire after from, next, or its error err, is not on that date. go-quartz
-// counts a day as the cron's only when it is the day of the month the cron
-// names, 15 of 15W, so on a W day that is another, as Friday the 14th for 15W,
-// it moves on to the next month. It finds the W day from the day before, so
-// the cron's first fire after noon that day tells whether from's date is the W
-// day; the cron with day of month `*` then gives the fire after from on it.
+// counts a day as the cron's only when it is the last day of the month, so on
+// an LW day that is another, as Friday the 29th when the 31st is a Sunday, it
+// moves on to the next month. It finds the W day from the day before, which is
+// in the same month, as an LW day is from the 26th on, so the cron's first
+// fire after noon that day tells whether from's date is the W day; the cron
+// with day of month `*` then gives the fire after from on it. A cron whose
+// day-of-month field is nW does not get here (see nextOnWDay).
 func (t *cronTrigger) laterOnWDay(from, next int64, err error) (int64, bool) {
 	if t.everyDay == nil {
 		return 0, false

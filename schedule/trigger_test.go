@@ -331,6 +331,29 @@ func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
 			from: utc(2026, 8, 30, 0, 0),
 			want: []time.Time{utc(2026, 8, 31, 9, 0), utc(2026, 8, 31, 17, 0)},
 		},
+		{
+			// Saturday 2 September 2028: Friday the 1st, after August, which the
+			// cron does not name. go-quartz: 2028-11-02 09:00 after 09:00 on the 1st.
+			name: "2W on the 1st after a month the cron does not name",
+			cron: "0 0 9,17 2W 4,6,9,11 ?",
+			from: utc(2028, 6, 3, 0, 0),
+			want: []time.Time{utc(2028, 9, 1, 9, 0), utc(2028, 9, 1, 17, 0), utc(2028, 11, 2, 9, 0)},
+		},
+		{
+			// Saturday 2 January 2027: Friday the 1st, after December 2026,
+			// which the cron does not name. go-quartz loses 12:00 on the 1st.
+			name: "2W on the 1st of the cron's last month",
+			cron: "0 0 0,12 2W 1/3 * 2025-2027",
+			from: utc(2026, 12, 1, 0, 0),
+			want: []time.Time{utc(2027, 1, 1, 0, 0), utc(2027, 1, 1, 12, 0), utc(2027, 4, 2, 0, 0)},
+		},
+		{
+			name:    "2W on the 1st of the cron's last date",
+			cron:    "0 0 0,12 2W 1 * 2025-2027",
+			from:    utc(2026, 12, 1, 0, 0),
+			want:    []time.Time{utc(2027, 1, 1, 0, 0), utc(2027, 1, 1, 12, 0)},
+			expired: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -339,26 +362,80 @@ func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
 	}
 }
 
-// TestTrigger2WSkipsAMonthItEntersFromOneTheCronDoesNotName pins a go-quartz
-// bug the trigger does not catch, listed in Limits: when go-quartz enters a
-// month the cron names from one it does not, and finds that 2W in it is Friday
-// the 1st, it skips the month. After the month field wraps, it looks in the
-// year it left. Catching it would take computing the weekday itself.
-func TestTrigger2WSkipsAMonthItEntersFromOneTheCronDoesNotName(t *testing.T) {
+// TestNearestWeekday pins the day of the month nW names, by the Quartz rules:
+// the weekday nearest the nth, or the last day of a shorter month, never in
+// another month.
+func TestNearestWeekday(t *testing.T) {
+	tests := []struct {
+		name  string
+		year  int
+		month time.Month
+		n     int
+		want  int
+	}{
+		{name: "a weekday is itself", year: 2026, month: time.January, n: 15, want: 15},              // Thursday
+		{name: "Saturday moves back to Friday", year: 2026, month: time.August, n: 15, want: 14},     // Saturday the 15th
+		{name: "Sunday moves on to Monday", year: 2026, month: time.March, n: 15, want: 16},          // Sunday the 15th
+		{name: "Saturday the 1st moves on to Monday", year: 2026, month: time.August, n: 1, want: 3}, // Saturday the 1st
+		{name: "Sunday the 1st moves on to Monday", year: 2026, month: time.February, n: 1, want: 2}, // Sunday the 1st
+		{name: "Sunday the last day moves back to Friday", year: 2026, month: time.May, n: 31, want: 29},
+		{name: "Saturday the last day moves back to Friday", year: 2026, month: time.October, n: 31, want: 30},
+		{name: "n past a 30-day month is its last day", year: 2026, month: time.June, n: 31, want: 30}, // Tuesday the 30th
+		{name: "n past February is its last day", year: 2026, month: time.February, n: 30, want: 27},   // Saturday the 28th
+		{name: "n past a leap February is its last day", year: 2028, month: time.February, n: 31, want: 29},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nearestWeekday(tc.year, tc.month, tc.n); got != tc.want {
+				t.Errorf("expected %d, got %d", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestTriggerFires2WOnTheFirstOfAMonthItEntersFromOneTheCronDoesNotName pins
+// that the trigger New builds fires 2W on Friday the 1st, when the 2nd is a
+// Saturday, in a month it enters from a month or year the cron does not name.
+// go-quartz skips that month, and after the month field wraps, it looks in the
+// year it left.
+func TestTriggerFires2WOnTheFirstOfAMonthItEntersFromOneTheCronDoesNotName(t *testing.T) {
 	tests := []fireCase{
 		{
-			// Saturday 2 May 2026: Friday the 1st, skipped.
+			// Saturday 2 May 2026: Friday the 1st. go-quartz: 2027-05-03.
 			name: "Friday the 1st",
 			cron: "0 0 17 2W 5 ?",
 			from: utc(2026, 4, 20, 0, 0),
-			want: []time.Time{utc(2027, 5, 3, 17, 0)},
+			want: []time.Time{utc(2026, 5, 1, 17, 0)},
 		},
 		{
-			// Saturday 2 February 2030: go-quartz skips Monday 3 February 2031.
+			// Saturday 2 February 2030, so go-quartz skips Monday 3 February 2031,
+			// and fires on 2032-02-02.
 			name: "the same month in the year it left",
 			cron: "0 0 17 2W 2 ?",
 			from: utc(2030, 7, 1, 0, 0),
-			want: []time.Time{utc(2032, 2, 2, 17, 0)},
+			want: []time.Time{utc(2031, 2, 3, 17, 0)},
+		},
+		{
+			// go-quartz: 2044-02-02.
+			name: "the first year the year field names",
+			cron: "0 0 17 2W * ? 2044",
+			from: utc(2029, 8, 18, 0, 0),
+			want: []time.Time{utc(2044, 1, 1, 17, 0)},
+		},
+		{
+			// go-quartz: 2027-02-02.
+			name: "the next year the year field names",
+			cron: "0 0 17 2W * ? 2027,2030",
+			from: utc(2026, 3, 10, 0, 0),
+			want: []time.Time{utc(2027, 1, 1, 17, 0)},
+		},
+		{
+			// From the morning of the W day itself, as after a restart; the
+			// year field does not name the year before. go-quartz: 2027-02-02.
+			name: "from the morning of the 1st",
+			cron: "0 0 17 2W * ? 2027",
+			from: utc(2027, 1, 1, 10, 0),
+			want: []time.Time{utc(2027, 1, 1, 17, 0), utc(2027, 2, 2, 17, 0)},
 		},
 	}
 	for _, tc := range tests {
@@ -520,9 +597,11 @@ func TestTriggerKeepsTheHourDaylightSavingMoves(t *testing.T) {
 // TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight pins that the
 // trigger returns go-quartz's fires for the @-descriptors and for the L, W
 // and # days it does not correct: L, dL, d#1 to d#4, and a W day with one fire
-// on it.
+// on it. go-quartz gets nW right in a cron with month `*` and no year field,
+// so its fires there check the W days the trigger computes.
 func TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight(t *testing.T) {
-	for _, cron := range []string{"@monthly", "@weekly", "0 0 0 L * ?", "0 15 10 ? * 6L", "0 15 10 ? * 6#3", "0 0 12 LW * ?"} {
+	for _, cron := range []string{"@monthly", "@weekly", "0 0 0 L * ?", "0 15 10 ? * 6L", "0 15 10 ? * 6#3", "0 0 12 LW * ?",
+		"0 0 12 1W * ?", "0 0 12 2W * ?", "0 0 12 15W * ?", "0 0 12 29W * ?", "0 0 12 30W * ?", "0 0 12 31W * ?"} {
 		t.Run(cron, func(t *testing.T) {
 			raw, err := quartz.NewCronTriggerWithLoc(cron, time.UTC)
 			if err != nil {
