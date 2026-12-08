@@ -338,7 +338,10 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   field does not name, it skips 1 January of the next year it names when that
   day is a Friday. `0 0 17 2W * ? 2044` fires on 2044-02-02 after 2029-08-18,
   skipping Friday 2044-01-01, and `0 0 17 2W * ? 2027,2030` fires on
-  2027-02-02 after 2026-03-10, skipping Friday 2027-01-01. With month field
+  2027-02-02 after 2026-03-10, skipping Friday 2027-01-01. It also skips that
+  Friday when the search starts on that Friday itself and the year field does
+  not name the year before, as after a restart that morning:
+  `0 0 17 2W * ? 2027` fires on 2027-02-02 after 2027-01-01 10:00. With month field
   `*` and no year field, or year `*`, a `2W` cron is not affected, nor is any
   other W day.
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
