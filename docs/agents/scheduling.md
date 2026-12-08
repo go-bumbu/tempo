@@ -31,7 +31,7 @@ shutdown stop the scheduler before the runner.
 - `Start` loads the store and starts firing. It fails when the store cannot be
   read, and a failed `Start` can be retried. An enabled schedule that cannot
   be registered is skipped with a warning that says why: `skipping schedule:
-  cron no longer parses` or `skipping schedule: cron never fires again`. Any
+  cron is invalid` or `skipping schedule: cron never fires again`. Any
   other registration failure is logged as a plain `skipping schedule` with the
   error. Calling `Start` again after it succeeded does nothing.
 - `ShutDown(ctx)` stops firing and waits for in-flight fires. It returns
@@ -55,8 +55,8 @@ type Schedule struct {
 Several schedules may share a `TaskName`, which gives one task several
 cadences with different params. `List` and `Get` return `ScheduleInfo`, which
 adds `NextFireAt` (nil when disabled or not registered). After `Start`, an
-enabled schedule with a nil `NextFireAt` is not running: usually its cron no
-longer parses (`ValidateCron` fails; fix it and save it again) or it never
+enabled schedule with a nil `NextFireAt` is not running: usually its cron is
+invalid (`ValidateCron` fails; fix it and save it again) or it never
 fires again (see Limits). Any other registration failure is logged as a
 plain `skipping schedule` with the error.
 
@@ -64,9 +64,9 @@ plain `skipping schedule` with the error.
 
 | Call | Notes |
 |---|---|
-| `Create(ctx, s)` | Validates the cron and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized 6-field cron. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
-| `Update(ctx, s)` | Replaces the whole schedule identified by `s.ID`, keeping `CreatedAt`. Fields left zero are stored zero, so an `Enabled` you forgot to set disables the schedule. Read, modify, write. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
-| `SetEnabled(ctx, id, on)` | Pauses or resumes without touching anything else. Returns `ErrCronExpired` when resuming a schedule whose cron never fires again. |
+| `Create(ctx, s)` | Validates the cron, returning `ErrInvalidCron` when it is refused, and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized 6-field cron. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
+| `Update(ctx, s)` | Replaces the whole schedule identified by `s.ID`, keeping `CreatedAt`. Fields left zero are stored zero, so an `Enabled` you forgot to set disables the schedule. Read, modify, write. Returns `ErrInvalidCron` when the cron is refused, and `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
+| `SetEnabled(ctx, id, on)` | Pauses or resumes without touching anything else. Returns `ErrInvalidCron` when resuming a schedule whose stored cron is invalid, and `ErrCronExpired` when resuming one whose cron never fires again. |
 | `Delete(ctx, id)` | Removes the schedule and its job. |
 | `Trigger(ctx, id)` | Enqueues the schedule's task now with its stored params, enabled or not. Works before `Start` and after `ShutDown`. Returns the task id; for a singleton task, the id of the task already in flight. |
 | `List(ctx)`, `Get(ctx, id)` | Read, with `NextFireAt`. There is no lookup by task name: filter `List` on `TaskName`. |
@@ -113,10 +113,11 @@ Error, since the store and the running jobs are then out of step:
   restore the job after a failed delete` (`Delete`): the previous job could not
   be registered again.
 
-A previous schedule whose cron has expired is the exception to the last item:
-it had no job before the write either, except when its last fire was due during
-the write; that fire is lost, like any missed fire. That is logged at Info as
-`previous schedule has expired; nothing to restore`.
+A previous schedule whose cron has expired or is invalid is the exception to
+the last item: it had no job before the write either, except when the last fire
+of an expired one was due during the write; that fire is lost, like any missed
+fire. That is logged at Info as `previous schedule has expired; nothing to
+restore` or `previous schedule's cron is invalid; nothing to restore`.
 
 To provision schedules idempotently, for instance one nightly schedule per
 entity, derive the id from the entity:
@@ -155,8 +156,9 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   Sunday.
 - A step applies to its own list element: `1-3/2,5` fires Mon, Wed, Fri.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
-  `Create` and `Update` validate too. `schedule.NormalizeCron(expr)` returns
-  the stored form.
+  `Create` and `Update` validate too. Every refusal wraps
+  `schedule.ErrInvalidCron`, and its message says why.
+  `schedule.NormalizeCron(expr)` returns the stored form.
 
 ## Limits
 

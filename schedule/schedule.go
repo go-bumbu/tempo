@@ -35,6 +35,11 @@ var (
 	// years only. The save is undone. The error also matches
 	// quartz.ErrTriggerExpired.
 	ErrCronExpired = errors.New("cron never fires again")
+	// ErrInvalidCron is returned by ValidateCron, Create and Update for a cron
+	// expression the Scheduler cannot use, and by SetEnabled for a stored one.
+	// The message says why. Reload logs a stored one and skips it. When the
+	// expression does not parse, the error also matches quartz.ErrCronParse.
+	ErrInvalidCron = errors.New("invalid cron expression")
 	// ErrNotStarted is returned by write methods called before Start.
 	ErrNotStarted = errors.New("scheduler not started")
 	// ErrUnsafeStop is returned when ShutDown's context expires before all
@@ -67,7 +72,7 @@ type Schedule struct {
 // After Start, an Enabled schedule with a nil NextFireAt is not running. That is
 // the only signal for a row Reload warn-skipped: the store still says Enabled:
 // true, since Reload does not write, while List and Get report no next fire time
-// because no job is registered. Usually the cron no longer parses (ValidateCron
+// because no job is registered. Usually the cron is invalid (ValidateCron
 // fails; fix the cron and re-save the schedule) or it never fires again (its
 // dates have all passed; give it a new cron or disable it). Any other
 // registration failure is logged as a plain "skipping schedule" with the error.

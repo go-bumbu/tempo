@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -204,6 +205,14 @@ func TestValidateCron(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), expr) {
 				t.Errorf("expected error to quote %q, got %v", expr, err)
+			}
+		}
+	})
+
+	t.Run("every refusal wraps ErrInvalidCron", func(t *testing.T) {
+		for _, expr := range []string{"   ", "not a cron", "99 * * * *", "* *"} {
+			if err := ValidateCron(expr); !errors.Is(err, ErrInvalidCron) {
+				t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", expr, err)
 			}
 		}
 	})
