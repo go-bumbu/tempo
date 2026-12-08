@@ -88,7 +88,11 @@ func New(cfg Cfg) (*Scheduler, error) {
 		enq:   cfg.Enqueuer,
 		log:   log,
 		newTrigger: func(expr string) (quartz.Trigger, error) {
-			return quartz.NewCronTriggerWithLoc(expr, loc)
+			trigger, err := newCronTrigger(expr, loc)
+			if err != nil {
+				return nil, err // not a nil *cronTrigger in a non-nil interface
+			}
+			return trigger, nil
 		},
 		life:       life,
 		lifeCancel: lifeCancel,

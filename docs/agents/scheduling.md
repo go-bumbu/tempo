@@ -146,7 +146,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   nanoseconds, which end on 2262-04-11, so a later year would fire at a wrong
   time (`2263` fires in 1678). A year after 2261 is refused anywhere in the
   field: `2263`, `2260-2263`, `2261,2262` and `2262/2`. `*` and an open step
-  that starts by 2261, such as `2027/2`, are accepted.
+  that starts by 2261, such as `2027/2`, are accepted, and fire up to 2261
+  (see Limits).
 - In the 5-field form, day-of-week numbers are translated from Unix (0 or
   7 is Sunday) to Quartz (1 is Sunday). Quartz-only tokens (`L`, `5L`, `1#2`)
   are not translated, so in a 5-field expression they keep Quartz numbering:
@@ -222,6 +223,12 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   again`, and do not write to the store, so it stays `Enabled` with a nil
   `NextFireAt`. A running schedule also loses its job after its last fire.
   Give it a new cron or disable it.
+- **No fire after 2261.** go-quartz keeps fire times as int64 nanoseconds,
+  which end on 2262-04-11, and wraps a later one to a time in the past. The
+  scheduler never registers such a time: once a cron's next fire would fall
+  after `schedule.MaxCronYear`, 2261, or at or before the fire it follows, the
+  cron has expired. Every schedule, a `*` year included, stops after its last
+  fire in 2261, and an open year step such as `2027/300` stops after 2027.
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
   so `List` and `Get` called before it return a nil `NextFireAt` for every
   schedule, enabled or not.

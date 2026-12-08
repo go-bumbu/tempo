@@ -15,7 +15,8 @@ import (
 // fire time wraps around to a wrong one (2263 to 1678, 3940 to 2186), though
 // go-quartz parses years up to 3940. 2261 is the last year every fire time of
 // which fits; 2262 would fire wrong after April 11. Past 2262-04-11 no cron
-// fires correctly, with a year field or without one.
+// fires correctly, with a year field or without one, so the Scheduler reports
+// a cron as expired once its next fire falls after MaxCronYear.
 const MaxCronYear = 2261
 
 // NormalizeCron converts a 5-field Unix cron expression
