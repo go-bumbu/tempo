@@ -218,7 +218,9 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
 - A schedule fires on its cron's dates only, except for a fire that a
-  daylight saving gap moves past midnight (see "Daylight saving changes").
+  daylight saving gap moves past midnight (see "Daylight saving changes"),
+  and for the days of `L`, `LW` and `#`, which the scheduler takes from
+  go-quartz without checking them (see Limits).
   go-quartz computes from now the first fire after a registration (`Create`,
   `Update`, `SetEnabled`, `Start`, `Reload`) or after a fire the scheduler
   missed, as after the host slept. From a time that is not one of the cron's
