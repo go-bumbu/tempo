@@ -80,7 +80,7 @@ running jobs stay in step.
 and writing:
 
 ```go
-// Change a schedule's cron: read, modify, write.
+// Change a schedule's cron.
 info, err := sched.Get(ctx, id)
 if err != nil {
 	return err
@@ -101,11 +101,22 @@ checks syntax only and accepts such a cron, and a disabled schedule may store
 one.
 
 When `Update`, `SetEnabled` or `Delete` fails after it changed the store or the
-job, it puts back the previous schedule and its job. A job that cannot be put
-back is logged at Error, since the store and the running jobs are then out of
-step. The exception is a previous schedule whose cron has expired: it had no
-job before either, so that is logged at Info as `previous schedule has expired;
-nothing to restore`.
+job, it puts back the previous schedule and its job; when `Create` fails after
+it saved the schedule, it deletes it again. An undo step that fails is logged at
+Error, since the store and the running jobs are then out of step:
+
+- `could not undo a failed write`: `Update` or `SetEnabled` could not save the
+  previous record back, so the store may keep the new record.
+- `could not undo a failed create`: `Create` could not delete the record it
+  saved, so the store may keep the new record.
+- `could not restore the previous job` (`Update`, `SetEnabled`) or `could not
+  restore the job after a failed delete` (`Delete`): the previous job could not
+  be registered again.
+
+A previous schedule whose cron has expired is the exception to the last item:
+it had no job before the write either, except when its last fire was due during
+the write; that fire is lost, like any missed fire. That is logged at Info as
+`previous schedule has expired; nothing to restore`.
 
 To provision schedules idempotently, for instance one nightly schedule per
 entity, derive the id from the entity:

@@ -477,11 +477,11 @@ func (s *Scheduler) rollbackLocked(ctx context.Context, prev Schedule) {
 }
 
 // logRestoreFailure logs a failed re-registration of a schedule's previous job
-// at Error with msg. An expired cron is the exception, logged at Info: the
-// previous schedule had no job before the write either, since quartz drops a
-// trigger after its last fire and Reload skips an expired one, so the store and
-// the running jobs are still in step. The exception is a last fire that was
-// still due when the write began; that fire is lost, like any missed fire.
+// at Error with msg. An expired cron is the exception, logged at Info: quartz
+// drops a trigger after its last fire and Reload skips an expired one, so the
+// store and the running jobs are still in step. The previous schedule had no job
+// before the write either, except when its last fire was due during the write;
+// that fire is lost, like any missed fire.
 func (s *Scheduler) logRestoreFailure(ctx context.Context, msg string, id uuid.UUID, err error) {
 	level := slog.LevelError
 	if errors.Is(err, ErrCronExpired) {
