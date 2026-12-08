@@ -192,7 +192,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   December 2026 on 2027-03-01. The scheduler checks the date of every fire
   go-quartz computes against the cron's year, month, day-of-month and
   day-of-week fields, in `Cfg.Location`, and searches on when the cron does
-  not name it, so these fire on 2027-03-31 and 2028-02-29. The time of day is
+  not name it, so these fire on 2027-03-31 and 2028-02-29. go-quartz also
+  skips days of the week a cron names at the start of a month when the month
+  field skips months: alone, it would fire `0 0 9 ? 1/3 MON-FRI` on
+  2025-04-03 after 2025-01-31, skipping 1 and 2 April. When a fire falls in a
+  month that started after the time searched from, and the day-of-week field
+  names days without `L` or `#`, the scheduler searches again from the start
+  of that month, so this cron fires on 2025-04-01. The time of day is
   go-quartz's, which moves a fire out of an hour that daylight saving skips:
   `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.

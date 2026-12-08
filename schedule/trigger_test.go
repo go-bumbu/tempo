@@ -205,6 +205,42 @@ func TestTriggerFiresOnTheCronsDates(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresOnTheWeekdaysAtAMonthsStart pins that the trigger New builds
+// fires on the days of the week a cron names at the start of a month. When the
+// month field skips months, go-quartz keeps the day of the month that the week
+// days would reach in the next month, and fires on it in the month the cron
+// names next, skipping the named days before it.
+func TestTriggerFiresOnTheWeekdaysAtAMonthsStart(t *testing.T) {
+	tests := []fireCase{
+		{
+			// go-quartz: 2024-09-02, skipping Sunday 1 September.
+			name: "Sunday to Friday in April, May and September",
+			cron: "0 30 0 ? 5,9,4 1-6",
+			from: utc(2024, 5, 31, 0, 30),
+			want: []time.Time{utc(2024, 9, 1, 0, 30), utc(2024, 9, 2, 0, 30)},
+		},
+		{
+			// go-quartz: 2025-04-03, skipping Tuesday 1 and Wednesday 2 April.
+			name: "weekdays every third month",
+			cron: "0 0 9 ? 1/3 MON-FRI",
+			from: utc(2025, 1, 31, 9, 0),
+			want: []time.Time{utc(2025, 4, 1, 9, 0), utc(2025, 4, 2, 9, 0)},
+		},
+		{
+			// go-quartz: 2025-02-02, skipping Saturday 1 February.
+			name: "weekends in February",
+			cron: "0 0 9 ? 2 SAT,SUN",
+			from: utc(2024, 2, 25, 9, 0),
+			want: []time.Time{utc(2025, 2, 1, 9, 0), utc(2025, 2, 2, 9, 0)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
 // triggerFunc is a quartz.Trigger that returns the fires of a func.
 type triggerFunc func(prev int64) (int64, error)
 

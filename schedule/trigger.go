@@ -17,6 +17,11 @@ import (
 // now on every registration and misfire, so the wrong fire would come after
 // each of them.
 //
+// When the month field skips months, go-quartz also skips days of the week the
+// cron names at the start of a month: `0 0 9 ? 1/3 MON-FRI` fires on 3 April
+// after 31 January, not on the 1st. cronTrigger searches again from the start
+// of the month of a fire that may follow such a skip.
+//
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
 // reports such a cron as expired.
@@ -84,14 +89,19 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // It asks go-quartz, and returns its fire when the cron names that date: its
 // year, month, day of the month and day of the week in the trigger's
 // location. The time of day is go-quartz's, which moves a fire out of an hour
-// that daylight saving skips. When the cron does not name the date, go-quartz
-// rolled a day the month lacks into this month, and skipped what came before
-// in it, such as the 1st of `1,31`. So the search goes on from the first
-// instant of that month, which fires itself when the cron names it. When that
-// instant is not after the time searched from, the search goes on from the
-// first instant of the day after the wrong fire, which fires itself when the
-// cron names it: where daylight saving skips midnight, go-quartz moves the
-// fires of hour 0 to the evening before, and finds no fire after them.
+// that daylight saving skips. When the cron names the date but go-quartz may
+// have skipped named days of the week before it (see mayHaveSkipped), the
+// search goes on from the first instant of the fire's month, which fires
+// itself when the cron names it.
+//
+// When the cron does not name the date, go-quartz rolled a day the month lacks
+// into this month, and skipped what came before in it, such as the 1st of
+// `1,31`. So the search goes on from the first instant of that month, which
+// fires itself when the cron names it. When that instant is not after the time
+// searched from, the search goes on from the first instant of the day after
+// the wrong fire, which fires itself when the cron names it: where daylight
+// saving skips midnight, go-quartz moves the fires of hour 0 to the evening
+// before, and finds no fire after them.
 //
 // It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
 // fire left, when go-quartz returns a time at or before the one it searched
@@ -109,23 +119,42 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 		if next <= from || at.Year() > MaxCronYear {
 			return 0, quartz.ErrTriggerExpired
 		}
-		if t.onDate(at) {
-			return next, nil
-		}
 		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
+		// restart is where the search goes on, unless the cron fires there;
+		// it is always after from.
+		var restart time.Time
 		switch {
-		case first.UnixNano() <= from:
-			day := dayAfter(at)
-			if t.firesAt(day) {
-				return day.UnixNano(), nil
+		case t.onDate(at):
+			if !t.mayHaveSkipped(from, first, next) {
+				return next, nil
 			}
-			from = day.UnixNano()
-		case t.firesAt(first):
-			return first.UnixNano(), nil
+			restart = first
+		case first.UnixNano() <= from:
+			restart = dayAfter(at)
 		default:
-			from = first.UnixNano()
+			restart = first
 		}
+		if t.firesAt(restart) {
+			return restart.UnixNano(), nil
+		}
+		from = restart.UnixNano()
 	}
+}
+
+// mayHaveSkipped reports whether go-quartz may have skipped days of the week
+// the cron names, before next, a fire on a date the cron names, searched for
+// from from, where first is the first instant of next's month. It holds when
+// the cron names days of the week and that month started after from: go-quartz
+// steps from one named day of the week to the next, and when a step crosses
+// the end of a month, it keeps the day of the month it reaches, which is at
+// most the 7th, and moves it to the next month the cron names, skipping that
+// month's named days before it. `0 30 0 ? 5,9,4 1-6` fires on Friday
+// 2024-05-31, then on Monday 2024-09-02, skipping Sunday the 1st. It never
+// holds for a day-of-week field of `*` or `?`, or one using L or #: those
+// days go-quartz gets right, and a day-of-month field using L or W would let
+// firesAt take the 1st.
+func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bool {
+	return t.fields[5] != nil && from < first.UnixNano() && first.UnixNano() < next
 }
 
 // dayAfter returns the first instant of the day after the date of at, in at's
