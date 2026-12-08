@@ -270,8 +270,12 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires until
   the next registration, and so does `0 0,30,56 * ? * 7`, which runs on
   Saturdays only: it fires at 23:00, 23:30 and 23:56 on 2025-09-06, then
-  expires. At Asuncion's change of 2023-10-01, even `0 0 0 * * ?` expired
-  after its 23:00 fire. In such a zone, schedule at 01:00 or later.
+  expires. A cron that runs every so many minutes has fires in hour 0 too:
+  `0 0,30 * * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires, while
+  `0 0 * * * ?` goes on at 01:00 on the 7th. To keep it running, give the hour
+  field as `1-23`, as in `0 0,30 1-23 * * ?`, and give up its 00:xx fires. At
+  Asuncion's change of 2023-10-01, even `0 0 0 * * ?` expired after its 23:00
+  fire. In such a zone, schedule at 01:00 or later.
 - **`L`, `W` and `#` are go-quartz's.** A day field using them (`L`, `L-2`,
   `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
   are go-quartz's as computed; a go-quartz bug in them is not caught.
