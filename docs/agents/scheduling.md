@@ -171,6 +171,16 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   it is refused. `L`, `W` and `#` forms are left to go-quartz, and the
   @-descriptors (`@daily`, `@weekly`, `@monthly`, `@yearly`, `@hourly`) are
   accepted.
+- A cron must name a date that exists. One where no day of the day-of-month
+  field exists in any month of the month field is refused: `30 2`, `31 2`,
+  `30,31 2`, and 31 April, June, September or November. go-quartz alone would
+  fire it on a day of the next month. One pair that exists is enough:
+  `0 0 0 30 1,2 ?` fires on 30 January. 29 February exists only in a leap
+  year, so a cron whose only date is 29 February is refused when its year
+  field takes no leap year up to 2261: `0 0 0 29 2 ? 2027` and
+  `0 0 0 29 2 ? 2029-2031` are refused, `0 0 0 29 2 ?` and
+  `0 0 0 29 2 ? 2028` are accepted. A day-of-month field of `*`, `?` or one
+  using `L` or `W` is not checked, since it comes every month.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
   the same way before it registers it, so `Start`, `Reload` and `SetEnabled`

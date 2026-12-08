@@ -293,6 +293,8 @@ func TestStartSkipsSchedulesItCannotRegister(t *testing.T) {
 		// Not month 0: quartz expires it at once, which would hide whether the
 		// range check ran. Without the check, month 13 fires every 1 January.
 		{name: "cron with a value out of range", cron: "0 0 0 1 13,13 ?", wantMsg: "skipping schedule: cron is invalid"},
+		// Without the date check, 30 February fires on 1 or 2 March.
+		{name: "cron with a date that never exists", cron: "0 0 0 30 2 ?", wantMsg: "skipping schedule: cron is invalid"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -453,6 +455,12 @@ func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
 		{
 			name:       "cron with a value out of range",
 			cron:       "0 0 0 1 13,13 ?",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name:       "cron with a date that never exists",
+			cron:       "0 0 0 31 4 ?",
 			newTrigger: cronAwareTrigger(time.Hour),
 			wantMsg:    "skipping schedule: cron is invalid",
 		},

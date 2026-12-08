@@ -176,7 +176,8 @@ func invalidCron(expr string, detail error) error {
 // go-quartz parses expr first, so the checks below see a valid Quartz cron of
 // 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They
 // catch what go-quartz parses but fires at a wrong time: a value outside its
-// field's range in a list, or a year after MaxCronYear (see fieldsInRange).
+// field's range in a list, or a year after MaxCronYear (see fieldsInRange),
+// and a date that never exists, as 30 February (see datesExist).
 func checkCron(expr string) error {
 	if err := quartz.ValidateCronExpression(expr); err != nil {
 		return err
@@ -188,6 +189,9 @@ func checkCron(expr string) error {
 		return nil // an @-descriptor
 	}
 	if reason := fieldsInRange(fields); reason != "" {
+		return errors.New(reason)
+	}
+	if reason := datesExist(fields); reason != "" {
 		return errors.New(reason)
 	}
 	return nil
@@ -242,6 +246,67 @@ func fieldsInRange(fields []string) string {
 		}
 	}
 	return ""
+}
+
+// datesExist checks that fields, a valid Quartz cron of 6 or 7 fields whose
+// numbers are in range (fieldsInRange), names a date that exists, and returns
+// why it does not, or "". A day of the month that no month it names has, as
+// 30 February or 31 April, never comes, and go-quartz would fire on a day of
+// the next month instead. 29 February comes in leap years only: a cron that
+// names no other date needs a year field that takes a leap year, one up to
+// MaxCronYear (fieldsInRange), past ones included (a year that has passed never
+// fires). A day relative to the month (L, L-3, 15W, LW), every day (`*`) and a
+// day of the week (a day-of-month field `?`) come every month.
+func datesExist(fields []string) string {
+	if strings.ContainsAny(fields[3], "LW?*") {
+		return ""
+	}
+	days, ok := cronValues(fields[3], 1, 31, nil)
+	if !ok {
+		return ""
+	}
+	months, ok := cronValues(fields[4], 1, 12, monthNames)
+	if !ok {
+		return ""
+	}
+	leapDay := false
+	for _, m := range months {
+		for _, d := range days {
+			switch {
+			case m == 2 && d == 29:
+				leapDay = true
+			case d <= daysInMonth[m-1]:
+				return ""
+			}
+		}
+	}
+	if !leapDay {
+		return "never fires: no month it names has a day of the month it names, as with 30 February or 31 April"
+	}
+	if len(fields) == 7 && !takesLeapYear(fields[6]) {
+		return fmt.Sprintf("never fires: it names no date but 29 February, and its year field no leap year up to %d",
+			MaxCronYear)
+	}
+	return ""
+}
+
+// daysInMonth is the number of days of each month in a year that is not a
+// leap year.
+var daysInMonth = [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+
+// takesLeapYear reports whether a valid Quartz year field takes a leap year
+// up to MaxCronYear.
+func takesLeapYear(field string) bool {
+	years, ok := cronValues(field, 1970, MaxCronYear, nil)
+	if !ok {
+		return true
+	}
+	for _, y := range years {
+		if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // cronValues returns the numbers a field of a valid Quartz cron names, as the

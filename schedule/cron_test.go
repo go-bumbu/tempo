@@ -320,6 +320,74 @@ func TestValidateCronYearField(t *testing.T) {
 	}
 }
 
+// TestValidateCronDatesExist pins that a cron must name a date that exists.
+// go-quartz takes 30 February or 31 April and fires on a day of the next month
+// instead. 29 February exists only in a leap year, so a year field must take
+// one.
+func TestValidateCronDatesExist(t *testing.T) {
+	const (
+		never   = "never fires: no month it names has a day of the month it names"
+		leapDay = "never fires: it names no date but 29 February"
+	)
+	refused := []struct {
+		expr string
+		want string
+	}{
+		{expr: "0 0 0 30 2 ?", want: never},
+		{expr: "0 0 30 2 *", want: never},
+		{expr: "0 0 0 31 2 ?", want: never},
+		{expr: "0 0 31 2 *", want: never},
+		{expr: "0 0 0 31 4 ?", want: never},
+		{expr: "0 0 31 4 *", want: never},
+		{expr: "0 0 0 31 6 ?", want: never},
+		{expr: "0 0 0 31 9 ?", want: never},
+		{expr: "0 0 0 31 11 ?", want: never},
+		{expr: "0 0 0 31 APR,jun ?", want: never},
+		{expr: "0 0 0 30,31 2 ?", want: never},
+		{expr: "0 0 0 31 4 ? 2028", want: never},
+		{expr: "0 0 0 29 2 ? 2027", want: leapDay},
+		{expr: "0 0 0 29 2 ? 2029-2031", want: leapDay},
+		{expr: "0 0 0 29,30 2 ? 2027", want: leapDay},
+	}
+	for _, tc := range refused {
+		err := ValidateCron(tc.expr)
+		if !errors.Is(err, ErrInvalidCron) {
+			t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", tc.expr, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected the error to say %q, got %v", tc.want, err)
+		}
+	}
+	for _, expr := range []string{
+		"0 0 0 29 2 ?", "0 0 29 2 *", // a leap year comes
+		"0 0 0 29 2 ? 2028", "0 0 0 29 2 ? 2027-2029", "0 0 0 29 2 ? *", "0 0 0 29 2 ? 2027/1",
+		"0 0 0 30 1,2 ?", "0 0 30 1,2 *", // 30 January exists
+		"0 0 0 31 4,5 ?",
+		"0 0 0 1-31 2 ?",
+		"0 0 0 L 2 ?", "0 0 0 LW 2 ?", "0 0 0 ? 2 MON", "0 0 * 2 *",
+	} {
+		if err := ValidateCron(expr); err != nil {
+			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)
+		}
+	}
+}
+
+// TestDatesExistLeavesRangesToFieldsInRange pins that the date check refuses
+// only a date that never exists: a field it cannot read is fieldsInRange's to
+// refuse, so the date check lets it through.
+func TestDatesExistLeavesRangesToFieldsInRange(t *testing.T) {
+	for _, fields := range [][]string{
+		{"0", "0", "0", "32", "2", "?"},
+		{"0", "0", "0", "31", "13", "?"},
+		{"0", "0", "0", "29", "2", "?", "2263"},
+	} {
+		if reason := datesExist(fields); reason != "" {
+			t.Errorf("datesExist(%q) = %q, want \"\"", fields, reason)
+		}
+	}
+}
+
 // TestValidateCronAcceptsValuesInRange pins forms the range check must not
 // refuse.
 func TestValidateCronAcceptsValuesInRange(t *testing.T) {
