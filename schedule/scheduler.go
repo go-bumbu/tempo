@@ -318,9 +318,9 @@ func (s *Scheduler) infoLocked(sch Schedule) ScheduleInfo {
 }
 
 // Create persists a new schedule and registers it when enabled. The cron
-// expression is validated first, so an invalid one never reaches the store, and
-// the normalized 6-field Quartz form is what gets stored — not the string
-// submitted, so a 5-field "0 2 * * *" comes back as "0 0 2 * * *". An empty ID
+// expression is validated first, so an invalid one never reaches the store. A
+// 5-field cron is stored in its 6-field Quartz form, so "0 2 * * *" comes back
+// as "0 0 2 * * *"; a 6- or 7-field one is stored as written. An empty ID
 // is generated; a supplied one is honoured, which lets a restore keep its ids.
 // If registration fails after the save, the save is undone.
 func (s *Scheduler) Create(ctx context.Context, sch Schedule) (ScheduleInfo, error) {
@@ -367,8 +367,8 @@ func (s *Scheduler) Create(ctx context.Context, sch Schedule) (ScheduleInfo, err
 }
 
 // Update replaces the schedule identified by sch.ID and re-registers it. Like
-// Create, it stores the normalized 6-field Quartz cron rather than the string
-// submitted. CreatedAt is preserved. If registration fails after the save, the
+// Create, it stores a 5-field cron in its 6-field Quartz form, and a 6- or
+// 7-field one as written. CreatedAt is preserved. If registration fails after the save, the
 // previous record is restored.
 func (s *Scheduler) Update(ctx context.Context, sch Schedule) (ScheduleInfo, error) {
 	if err := s.requireStarted(); err != nil {
