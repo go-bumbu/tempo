@@ -567,7 +567,7 @@ func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	from, wrong, right := utc(2027, 3, 10, 0, 0), utc(2027, 3, 15, 0, 0), utc(2027, 3, 31, 0, 0)
-	tr.quartz = triggerFunc(func(prev int64) (int64, error) {
+	tr.quartz.Trigger = triggerFunc(func(prev int64) (int64, error) {
 		switch prev {
 		case from.UnixNano():
 			return wrong.UnixNano(), nil
@@ -902,6 +902,74 @@ func TestTriggerMovesAFireInASkippedHourForward(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
+// TestTriggerSearchesOnTheWallClockNearADaylightSavingChange pins that a
+// search that starts near a change goes on in wall time, as Java Quartz does,
+// even where go-quartz returns a fire and does not report expired: a fire in
+// a skipped hour moves forward by the gap, and a search that starts in the
+// second pass of a repeated hour fires in that pass. go-quartz skips a fire in
+// the skipped hour that time.Date puts at or before the time it searched
+// from, and fires in the first pass of a repeated hour before the time it
+// searched from.
+func TestTriggerSearchesOnTheWallClockNearADaylightSavingChange(t *testing.T) {
+	newYork := loadLocation(t, "America/New_York")
+	tests := []fireCase{
+		{
+			// New York skips 02:00 EST to 03:00 EDT on 2026-03-08.
+			// go-quartz: 03-09 02:00.
+			name: "02:00 from the hour before the gap",
+			cron: "0 0 2 * * ?",
+			from: time.Date(2026, 3, 8, 1, 30, 0, 0, est),
+			want: []time.Time{time.Date(2026, 3, 8, 3, 0, 0, 0, edt), time.Date(2026, 3, 9, 2, 0, 0, 0, edt)},
+		},
+		{
+			// go-quartz: 03-09 01:30, losing 02:30.
+			name: "01:30 and 02:30",
+			cron: "0 30 1,2 * * ?",
+			from: time.Date(2026, 3, 8, 1, 0, 0, 0, est),
+			want: []time.Time{
+				time.Date(2026, 3, 8, 1, 30, 0, 0, est), time.Date(2026, 3, 8, 3, 30, 0, 0, edt),
+				time.Date(2026, 3, 9, 1, 30, 0, 0, edt),
+			},
+		},
+		{
+			// The first fire in the skipped hour moves, not the next one
+			// after from. go-quartz: 01:50 EST, then moved to 03:50 EDT.
+			name: "02:00 and 02:50",
+			cron: "0 0,50 2 * * ?",
+			from: time.Date(2026, 3, 8, 1, 10, 0, 0, est),
+			want: []time.Time{time.Date(2026, 3, 8, 3, 0, 0, 0, edt), time.Date(2026, 3, 9, 2, 0, 0, 0, edt)},
+		},
+		{
+			// go-quartz: 03-09 02:30.
+			name: "02:30 from after its wall time a gap early",
+			cron: "0 30 2 * * ?",
+			from: time.Date(2026, 3, 8, 1, 45, 0, 0, est),
+			want: []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, edt), time.Date(2026, 3, 9, 2, 30, 0, 0, edt)},
+		},
+		{
+			// go-quartz reports expired.
+			name:    "02:30 on the day of the gap only",
+			cron:    "0 30 2 8 3 ? 2026",
+			from:    time.Date(2026, 3, 8, 1, 45, 0, 0, est),
+			want:    []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, edt)},
+			expired: true,
+		},
+		{
+			// New York repeats 01:00 to 02:00, EDT then EST, on 2026-11-01.
+			// go-quartz: 03:00 EST, as 01:45 EDT is before from.
+			name: "01:45 from the second pass",
+			cron: "0 0,45 1,3 * * ?",
+			from: time.Date(2026, 11, 1, 1, 30, 0, 0, est),
+			want: []time.Time{time.Date(2026, 11, 1, 1, 45, 0, 0, est), time.Date(2026, 11, 1, 3, 0, 0, 0, est)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, newYork), tc)
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,12 @@ import (
 // 1 October after 23:00 on 30 September. cronTrigger asks it for the hours
 // 0-23 instead, the same cron, which it gets right.
 //
+// go-quartz builds each fire with time.Date, which resolves a wall time that a
+// daylight saving change skips or repeats to one instant or the other, a
+// different one each side of UTC. Near a change, cronTrigger asks go-quartz
+// again in a zone with the fixed offset of the time searched from, which goes
+// on in wall time (see quartzNext).
+//
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
 // reports such a cron as expired.
@@ -45,7 +52,7 @@ type cronTrigger struct {
 	// quartz is go-quartz's CronTrigger for the cron, in loc, with an hour
 	// field of `*` or `?` as 0-23, and for d#5, with d in its place (see
 	// fifth).
-	quartz quartz.Trigger
+	quartz goQuartzCron
 	loc    *time.Location
 	// fields holds the values each field of the cron names, second to year,
 	// in Quartz numbering (day of the week 1 is Sunday). A d#5 field holds d
@@ -73,6 +80,23 @@ type cronTrigger struct {
 
 var _ quartz.Trigger = (*cronTrigger)(nil)
 
+// goQuartzCron is a go-quartz CronTrigger and the cron it is built from, which
+// quartzNext builds again in a zone with a fixed offset.
+type goQuartzCron struct {
+	quartz.Trigger
+	expr string
+}
+
+// newGoQuartzCron builds go-quartz's CronTrigger for expr, whose fire times are
+// in loc.
+func newGoQuartzCron(expr string, loc *time.Location) (goQuartzCron, error) {
+	q, err := quartz.NewCronTriggerWithLoc(expr, loc)
+	if err != nil {
+		return goQuartzCron{}, err
+	}
+	return goQuartzCron{Trigger: q, expr: expr}, nil
+}
+
 // valueSet is the set of values a cron field names; nil takes every value.
 type valueSet map[int]bool
 
@@ -91,7 +115,7 @@ var cronDescriptors = map[string]string{
 // newCronTrigger builds the trigger for expr, a cron in the Quartz form, whose
 // fire times are in loc.
 func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
-	q, err := quartz.NewCronTriggerWithLoc(expr, loc)
+	q, err := newGoQuartzCron(expr, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +146,7 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 		rewritten = true
 	}
 	if rewritten {
-		if t.quartz, err = quartz.NewCronTriggerWithLoc(strings.Join(tokens, " "), loc); err != nil {
+		if t.quartz, err = newGoQuartzCron(strings.Join(tokens, " "), loc); err != nil {
 			return nil, err
 		}
 	}
@@ -156,14 +180,14 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 
 // NextFireTime returns the first fire after prev, in Unix nanoseconds.
 //
-// It asks go-quartz (see quartzNext, which searches again where daylight
-// saving makes go-quartz report expired too early), and returns its fire when
-// the cron names that date: its year, month, day of the month and day of the
-// week in the trigger's location. The time of day is go-quartz's, except for
-// a fire at a wall time that daylight saving skips, which comes the length of
-// the gap later, on whatever date that is (see outOfGap). When the cron names
-// the date but go-quartz may have skipped named days of the week before it
-// (see mayHaveSkipped), the search goes on from the first instant of the
+// It asks go-quartz (see quartzNext, which searches on in wall time near a
+// daylight saving change), and returns its fire when the cron names that date:
+// its year, month, day of the month and day of the week, at the wall time
+// go-quartz fires. The time of day is go-quartz's. A fire at a wall time that
+// daylight saving skips comes the length of the gap later, on whatever date
+// that is, and its date is checked at the wall time skipped. When the cron
+// names the date but go-quartz may have skipped named days of the week before
+// it (see mayHaveSkipped), the search goes on from the first instant of the
 // fire's month, which fires itself when the cron names it.
 //
 // When the cron does not name the date, go-quartz rolled a day the month lacks
@@ -172,8 +196,9 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // fires itself when the cron names it. When that instant is not after the time
 // searched from, the search goes on from the first instant of the day after
 // the wrong fire, which fires itself when the cron names it: where daylight
-// saving skips midnight, go-quartz can put a day it rolled into the next
-// month, as the 31st of `31` after 30 September, in the evening before.
+// saving skips midnight on the 1st, the first instant time.Date gives for the
+// month is in the evening before, from which go-quartz rolls the 31st of `31`
+// after 30 September into the 1st again.
 //
 // It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
 // fire left, when go-quartz returns a time at or before the one it searched
@@ -192,35 +217,31 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 	}
 	from := prev
 	for {
-		next, err := t.quartzNext(from)
+		// at is the fire at the wall time go-quartz fires, which for a
+		// wall time that a change skips is not the wall time in loc.
+		at, err := t.quartzNext(t.quartz, from)
+		next := at.UnixNano()
 		if later, ok := t.laterOnWDay(from, next, err); ok {
 			return later, nil
 		}
 		if err != nil {
 			return 0, err
 		}
-		at := time.Unix(0, next).In(t.loc)
 		if next <= from || at.Year() > MaxCronYear {
 			return 0, quartz.ErrTriggerExpired
 		}
 		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
-		fire, named := next, t.onDate(at)
-		if moved, ok := t.outOfGap(at); ok {
-			// The moved fire can fall on the next date, which the cron need
-			// not name, so its date is not checked again.
-			fire, named = moved, true
-		}
 		// restart is where the search goes on, unless the cron fires there;
 		// it is always after from.
 		var restart time.Time
 		switch {
-		case named:
+		case t.onDate(at):
 			if !t.mayHaveSkipped(from, first, next) {
-				return fire, nil
+				return next, nil
 			}
 			restart = first
 		case first.UnixNano() <= from:
-			restart = dayAfter(at)
+			restart = dayAfter(at.In(t.loc))
 		default:
 			restart = first
 		}
@@ -231,91 +252,81 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 	}
 }
 
-// quartzNext returns go-quartz's first fire after from, or its error, searching
-// again where daylight saving makes go-quartz report expired while the cron
-// has fires left. go-quartz builds each fire with time.Date, which, west of
-// UTC, puts a wall time that a change skips one delta early, the length of
-// the gap, and a wall time that a change repeats in its first pass. From
-// within the delta before a gap, or within the second pass of a repeated
-// delta, such a fire is at or before from, and go-quartz reports expired: in
-// New York, `*/5` from 01:55 EST on 2026-03-08 asks for 02:00, which time.Date
-// makes 01:00 EST, and from 01:00 EST on 2026-11-01 asks for 01:05, which it
-// makes 01:05 EDT.
+// quartzNext returns q's first fire after from, or its error, at the wall time
+// it fires: in loc, or near a daylight saving change, in a zone with the
+// fixed offset of from. go-quartz searches in wall time, from the wall time of
+// from, and builds each fire with time.Date, which, west of UTC, puts a wall
+// time that a change skips one delta early, the length of the gap, and one
+// that a change repeats in its first pass. go-quartz then returns a fire
+// before the one it meant, or skips that one as at or before from, firing
+// later or reporting expired: in New York, `0 0 2 * * ?` from 01:30 EST on
+// 2026-03-08 asks for 02:00, which time.Date makes 01:00 EST, and fires on the
+// 9th; `*/5` from 01:00 EST on 2026-11-01 asks for 01:05, which it makes
+// 01:05 EDT, and reports expired.
 //
-// When go-quartz reports expired, or returns a fire at or before from, it
-// searches again once:
-//   - when from is within the delta before a change that skips delta (see
-//     beforeGap), from the change, which fires itself when the cron names it;
-//   - when from is within the second pass of a change that repeats delta (see
-//     inRepeat), from the same wall time in the first pass, from - delta, and
-//     moves a fire go-quartz puts in the first pass on by delta, into the
-//     second. A search from the first pass does not get here: its fires go on
-//     from the end of the second pass, as the wall clock never goes back.
-//
-// It returns what go-quartz returns then; NextFireTime refuses a fire at or
-// before from as expired, so a cron with no fire left still expires.
-func (t *cronTrigger) quartzNext(from int64) (int64, error) {
-	next, err := t.quartz.NextFireTime(from)
-	if err == nil && next > from {
-		return next, nil
-	}
+// In the fixed offset of from, wall time goes on as in Java Quartz and
+// java.time. A wall time that a change skips comes the length of the gap
+// later, on whatever date that is: `0 0 2` fires at 03:00 EDT, and in Nuuk,
+// which skips Saturday 23:00 to Sunday 00:00, a fire on Saturday 23:30 comes
+// on Sunday. A cron with several fires in the gap keeps only the first, as the
+// search after it goes on from the wall time it moved to. A search from the
+// second pass of a repeated wall time fires in that pass. The fixed offset
+// gives the right instant for every wall time before the next change and for
+// the wall times it skips, before limit (see fixedOffsetLimit); for a later
+// fire, quartzNext takes go-quartz's in loc, which time.Date gets right. A
+// cron with no fire left still expires: NextFireTime refuses a fire at or
+// before from.
+func (t *cronTrigger) quartzNext(q goQuartzCron, from int64) (time.Time, error) {
+	next, err := q.NextFireTime(from)
 	at := time.Unix(0, from).In(t.loc)
-	if change, ok := beforeGap(at); ok {
-		if t.firesAt(change) {
-			return change.UnixNano(), nil
+	if limit, ok := fixedOffsetLimit(at, next, err); ok {
+		if fire, ok := fixedOffsetNext(q.expr, at, limit); ok {
+			return fire, nil
 		}
-		return t.quartz.NextFireTime(change.UnixNano())
 	}
-	if change, delta, ok := inRepeat(at); ok {
-		next, err := t.quartz.NextFireTime(from - int64(delta))
-		if err == nil && next < change.UnixNano() {
-			next += int64(delta)
-		}
-		return next, err
-	}
-	return next, err
+	return time.Unix(0, next).In(t.loc), err
 }
 
-// outOfGap returns the fire go-quartz meant by at, a fire it returned, when at
-// is a wall time that a daylight saving change skips, which go-quartz put the
-// length of the gap early: a fire within that length before a change that
-// skips wall time (see beforeGap) that the cron does not name, while it names
-// the wall time the gap later, read in the offset before the change. The fire
-// it meant comes the gap later, after the change, as in Java Quartz and
-// java.time: in New York, `0 30 2 * * ?` on 2026-03-08 asks for 02:30, which
-// time.Date makes 01:30 EST, and fires at 03:30 EDT. It can fall on the next
-// date: Nuuk skips Saturday 23:00 to Sunday 00:00. East of UTC, time.Date
-// moves such a wall time forward itself.
+// fixedOffsetNext returns the first fire of expr after at, in a zone with
+// at's fixed offset, and reports whether it is before limit.
+func fixedOffsetNext(expr string, at time.Time, limit int64) (time.Time, bool) {
+	zone := time.FixedZone(at.Zone())
+	fixed, err := quartz.NewCronTriggerWithLoc(expr, zone)
+	if err != nil {
+		return time.Time{}, false
+	}
+	next, err := fixed.NextFireTime(at.UnixNano())
+	if err != nil || next <= at.UnixNano() || next >= limit {
+		return time.Time{}, false
+	}
+	return time.Unix(0, next).In(zone), true
+}
+
+// fixedOffsetLimit reports whether a search from at must run again in at's
+// fixed offset, given go-quartz's fire next or its error err in at's location,
+// and returns limit, the instant from which a fire found in that offset is
+// wrong: the next daylight saving change, or for one that skips delta of wall
+// time, the change plus delta, as the wall times it skips come delta later. A
+// zone with no change after at has no limit.
 //
-// A cron with several fires in the skipped wall time keeps only the first, as
-// in Quartz: the search after it goes on from the wall time it moved to.
-func (t *cronTrigger) outOfGap(at time.Time) (int64, bool) {
-	change, ok := beforeGap(at)
-	if !ok || t.firesAt(at) {
-		return 0, false
+// It must when at is in the second pass of a repeated wall time (see
+// inRepeat), and when go-quartz reports expired, returns a fire at or before
+// at, or returns a fire that is not before the delta before a change that
+// skips delta: one that time.Date may have put in that delta, or that comes
+// after a fire go-quartz skipped there. Elsewhere go-quartz's fire is right.
+func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
+	_, end := at.ZoneBounds()
+	limit, delta := int64(math.MaxInt64), time.Duration(0)
+	if !end.IsZero() {
+		_, before := at.Zone()
+		_, after := end.Zone()
+		delta = time.Duration(after-before) * time.Second
+		limit = end.Add(max(delta, 0)).UnixNano()
 	}
-	name, before := at.Zone()
-	_, after := change.Zone()
-	moved := at.Add(time.Duration(after-before) * time.Second)
-	if !t.firesAt(moved.In(time.FixedZone(name, before))) {
-		return 0, false
+	if _, _, ok := inRepeat(at); ok || err != nil || next <= at.UnixNano() {
+		return limit, true
 	}
-	return moved.UnixNano(), true
-}
-
-// beforeGap returns the next daylight saving change after at, in at's
-// location, and reports whether it skips wall time and at is within the
-// wall time it skips before it: for a change that moves clocks forward by
-// delta, at is in [change - delta, change).
-func beforeGap(at time.Time) (time.Time, bool) {
-	_, change := at.ZoneBounds()
-	if change.IsZero() {
-		return change, false
-	}
-	_, before := at.Zone()
-	_, after := change.Zone()
-	delta := time.Duration(after-before) * time.Second
-	return change, delta > 0 && !at.Before(change.Add(-delta))
+	return limit, delta > 0 && next >= end.Add(-delta).UnixNano()
 }
 
 // inRepeat returns the last daylight saving change at or before at, in at's
