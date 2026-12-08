@@ -72,27 +72,26 @@ func translateDayOfWeek(field string) string {
 // Quartz-only tokens pass through, and so do numbers outside 0-7, which
 // go-quartz then rejects.
 //
-// The exception is a range whose end is spelled 7 or SUN (see isSeventhDay)
-// and whose start is neither a number that reads as 7 nor, when the end is
-// SUN, SUN too. It cannot keep its shape, because Quartz counts Sunday as 1,
-// the first day. SUN at the start of a range whose end is a number that
-// reads as 7 (see readsAsSeven) opens the week, as 0 does. Without
-// a step it becomes the range up to Saturday plus Sunday, and a named start
-// other than SUN is kept: "5-7" becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1",
-// and "0-7", "0-SUN" and "SUN-7" become "1-7". With a step it is expanded to
-// its days, counting from the Unix start, so a named start becomes a number
-// too: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
-// "1,3,5,7". When the start or step cannot be expanded, the element gets the
-// plain translation and go-quartz rejects it. A range with Sunday spelled 7 at
-// both ends, or SUN at both ends, also gets the plain translation and stays
-// Sunday only: "7-7", "7-SUN", "7-SUN/2", "SUN-SUN" and "SUN-SUN/2". A range
-// from 7 to another day wraps around the end of the week, and is passed
-// through as written for ValidateCron to refuse (see wrapsFromSeven): "7-5",
-// "7-SAT", "7-5/2". A step from a number that reads as 7, such as "7/2" or
-// "07/3", starts on the last day of the week and reaches no other, so it
-// becomes Sunday alone, "1", where the plain "1/2" would step on through the
-// Quartz week. With a step that is not a positive number it gets the plain
-// translation, and go-quartz rejects it.
+// The exception is a range whose end is spelled 7 or SUN (see isSeventhDay) and
+// whose start is neither a number that reads as 7 nor, when the end is SUN, SUN
+// too. It cannot keep its shape, because Quartz counts Sunday as 1, the first
+// day. SUN at the start of a range whose end is a number that reads as 7 (see
+// readsAsSeven) opens the week, as 0 does. Without a step it becomes the range
+// up to Saturday plus Sunday, and a named start other than SUN is kept: "5-7"
+// becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1", and "0-7", "0-SUN" and "SUN-7"
+// become "1-7". With a step it is expanded to its days, counting from the Unix
+// start, so a named start becomes a number too: "1-7/2" and "MON-7/2" both
+// become "2,4,6,1", and "SUN-7/2" becomes "1,3,5,7". When the start or step
+// cannot be expanded, the element gets the plain translation and go-quartz
+// rejects it. A range with Sunday spelled 7 at both ends, or SUN at both ends,
+// also gets the plain translation and stays Sunday only: "7-7", "7-SUN",
+// "7-SUN/2", "SUN-SUN" and "SUN-SUN/2". A range from 7 to another day wraps
+// around the end of the week, and is passed through as written for ValidateCron
+// to refuse (see wrapsFromSeven): "7-5", "7-SAT", "7-5/2". A step from a number
+// that reads as 7, such as "7/2" or "07/3", starts on the last day of the week
+// and reaches no other, so it becomes Sunday alone, "1", where the plain "1/2"
+// would step on through the Quartz week. With a step that is not a positive
+// number it gets the plain translation, and go-quartz rejects it.
 func translateDayPart(part string) string {
 	if wrapsFromSeven(part) {
 		return part // refused (see checkUnixDayOfWeek)
