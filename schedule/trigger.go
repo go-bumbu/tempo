@@ -42,16 +42,19 @@ import (
 // go-quartz builds each fire with time.Date, which resolves a wall time that a
 // daylight saving change skips or repeats to one instant or the other, a
 // different one each side of UTC, so go-quartz fires early or late there, or
-// reports expired. When the search starts near a change, cronTrigger asks
-// go-quartz again in a zone with the fixed offset of the time it starts from:
-// the offset before the change, or the one after it for a search that starts
-// in the second pass of a repeated hour. When go-quartz fires near a later
-// change, however far ahead, cronTrigger asks again in the fixed offset in
-// effect before that change. In a fixed offset, go-quartz goes on in wall time
-// (see quartzNext): a fire in a skipped hour comes the length of the gap
-// later, and only the first of several in that hour fires; a repeated hour
-// fires once, in its first pass, unless the search starts in its second pass,
-// east and west of UTC. A cron does not expire at a change.
+// reports expired. cronTrigger asks go-quartz again in a zone with the fixed
+// offset of the time the search starts from (see fixedOffsetLimit) when the
+// search starts in the second pass of a repeated hour, when go-quartz reports
+// expired or returns a fire at or before that time, and when its fire is at or
+// after the next change minus the wall time that change skips or repeats: the
+// offset before the change, or the one after it for a search that starts in
+// the second pass. When go-quartz fires near a later change, however far
+// ahead, cronTrigger asks again in the fixed offset in effect before that
+// change. In a fixed offset, go-quartz goes on in wall time (see quartzNext): a
+// fire in a skipped hour comes the length of the gap later, and only the first
+// of several in that hour fires; a repeated hour fires once, in its first
+// pass, unless the search starts in its second pass, east and west of UTC. A
+// cron does not expire at a change.
 //
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
@@ -407,9 +410,9 @@ func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
 // is wrong: the change, or for one that skips wall time, the change plus delta,
 // as the wall times it skips come delta later. For a zone with no change after
 // at, the change is zero and there is no limit. Past the last change a zone's
-// data lists, as after 2037, ZoneBounds also stops at the end of each year,
-// where the offset does not change: there delta is 0, which callers take as no
-// change, and limit is that year end, so a fire found in at's fixed offset
+// data lists, as after 2037, ZoneBounds also stops near the end of each UTC
+// year, where the offset does not change: there delta is 0, which callers take
+// as no change, and limit is that bound, so a fire found in at's fixed offset
 // after it gives way to go-quartz's, which quartzNext checks as it checks any
 // later fire.
 func nextChange(at time.Time) (time.Time, time.Duration, int64) {
