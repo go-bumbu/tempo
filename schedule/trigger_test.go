@@ -241,6 +241,55 @@ func TestTriggerFiresOnTheWeekdaysAtAMonthsStart(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresOnTheFifthWeekday pins that the trigger New builds fires a
+// d#5 cron on every fifth d. When a month has no fifth d, go-quartz moves to
+// the next month but keeps the day of the month it reached, and when the month
+// field wraps it searches the year it left, then adds the year on top.
+func TestTriggerFiresOnTheFifthWeekday(t *testing.T) {
+	tests := []fireCase{
+		{
+			// go-quartz: 2027-01-31, skipping 2026-11-29.
+			name: "fifth Sunday",
+			cron: "0 0 12 ? * 1#5",
+			from: utc(2026, 9, 30, 23, 0),
+			want: []time.Time{utc(2026, 11, 29, 12, 0), utc(2027, 1, 31, 12, 0), utc(2027, 5, 30, 12, 0)},
+		},
+		{
+			// go-quartz: 2028-02-29, skipping 2027-11-30.
+			name: "fifth Tuesday of February or November",
+			cron: "0 0 0 ? 2,11 3#5 2026-2040",
+			from: utc(2026, 12, 1, 0, 0),
+			want: []time.Time{utc(2027, 11, 30, 0, 0), utc(2028, 2, 29, 0, 0), utc(2032, 11, 30, 0, 0)},
+		},
+		{
+			name:    "fifth Sunday in one year",
+			cron:    "0 0 12 ? * 1#5 2026",
+			from:    utc(2026, 9, 30, 23, 0),
+			want:    []time.Time{utc(2026, 11, 29, 12, 0)},
+			expired: true,
+		},
+		{
+			name: "fifth Saturday, named in lower case, with a 05",
+			cron: "0 0 12 ? * sat#05",
+			from: utc(2026, 9, 30, 23, 0),
+			want: []time.Time{utc(2026, 10, 31, 12, 0), utc(2027, 1, 30, 12, 0)},
+		},
+		{
+			// checkCron refuses it; go-quartz alone recurses until the stack
+			// overflows.
+			name:    "no month with a fifth Saturday",
+			cron:    "0 0 1 ? 2 7#5 2025,2036,2037",
+			from:    utc(2026, 9, 30, 23, 0),
+			expired: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
 // triggerFunc is a quartz.Trigger that returns the fires of a func.
 type triggerFunc func(prev int64) (int64, error)
 
@@ -370,9 +419,10 @@ func TestTriggerRefusesACronGoQuartzCannotParse(t *testing.T) {
 }
 
 func TestTriggerDescriptionNamesTheCron(t *testing.T) {
-	const expr = "0 0 0 31 * ?"
-	if got := builtTrigger(t, expr, time.UTC).Description(); !strings.Contains(got, expr) {
-		t.Errorf("expected the description to contain %q, got %q", expr, got)
+	for _, expr := range []string{"0 0 0 31 * ?", "0 0 12 ? * 1#5"} {
+		if got := builtTrigger(t, expr, time.UTC).Description(); !strings.Contains(got, expr) {
+			t.Errorf("expected the description to contain %q, got %q", expr, got)
+		}
 	}
 }
 

@@ -34,6 +34,11 @@ type cronTrigger struct {
 	// using L, W or #, which go-quartz gets right and cronTrigger does not
 	// check.
 	fields [7]valueSet
+	// fifth is set for a cron whose day-of-week field is d#5. go-quartz gets
+	// d#5 wrong, so quartz is built from the cron with d in its place, and
+	// onDate takes only days from the 29th on: the fifth d of a month.
+	fifth       bool
+	description string // go-quartz's description of the cron as written
 }
 
 var _ quartz.Trigger = (*cronTrigger)(nil)
@@ -60,12 +65,22 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &cronTrigger{quartz: q, loc: loc}
+	t := &cronTrigger{quartz: q, loc: loc, description: q.Description()}
 	// go-quartz parsed expr, so it has 6 or 7 fields, split as go-quartz
 	// splits them, or is an @-descriptor.
 	tokens := strings.Fields(expr)
 	if cron, ok := cronDescriptors[strings.Join(tokens, " ")]; ok {
 		tokens = strings.Fields(cron)
+	}
+	if day, ok := fifthWeekday(tokens[5]); ok {
+		// go-quartz then never runs its code for #, which skips months and,
+		// where no month the cron names has a fifth d, recurses until the
+		// stack overflows.
+		tokens[5] = day
+		if t.quartz, err = quartz.NewCronTriggerWithLoc(strings.Join(tokens, " "), loc); err != nil {
+			return nil, err
+		}
+		t.fifth = true
 	}
 	for i, token := range tokens {
 		c := cronFields[i]
@@ -170,10 +185,11 @@ func dayAfter(at time.Time) time.Time {
 }
 
 // onDate reports whether the cron names the date of at: its year, month, day
-// of the month and day of the week.
+// of the month and day of the week, which for d#5 is a d from the 29th on.
 func (t *cronTrigger) onDate(at time.Time) bool {
 	return t.fields[6].has(at.Year()) && t.fields[4].has(int(at.Month())) &&
-		t.fields[3].has(at.Day()) && t.fields[5].has(int(at.Weekday())+1)
+		t.fields[3].has(at.Day()) && t.fields[5].has(int(at.Weekday())+1) &&
+		(!t.fifth || at.Day() >= 29)
 }
 
 // firesAt reports whether the cron names at, a time on a whole second: its
@@ -186,7 +202,8 @@ func (t *cronTrigger) firesAt(at time.Time) bool {
 		t.fields[1].has(at.Minute()) && t.fields[0].has(at.Second())
 }
 
-// Description returns go-quartz's description of the cron trigger.
+// Description returns go-quartz's description of the cron trigger, with the
+// cron as written.
 func (t *cronTrigger) Description() string {
-	return t.quartz.Description()
+	return t.description
 }

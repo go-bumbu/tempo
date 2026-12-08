@@ -212,7 +212,12 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   2025-04-03 after 2025-01-31, skipping 1 and 2 April. When a fire falls in a
   month that started after the time searched from, and the day-of-week field
   names days without `L` or `#`, the scheduler searches again from the start
-  of that month, so this cron fires on 2025-04-01. The time of day is
+  of that month, so this cron fires on 2025-04-01. go-quartz also skips
+  fifth days of the week: when a month has no fifth d, it moves to the next
+  month but keeps the day of the month it reached, so alone it would fire
+  `0 0 12 ? * 1#5` on 2027-01-31 after 2026-09-30, skipping 2026-11-29. The
+  scheduler asks go-quartz for every d instead and keeps those from the 29th
+  on, so this cron fires on 2026-11-29. The time of day is
   go-quartz's, which moves a fire out of an hour that daylight saving skips:
   `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
@@ -298,7 +303,9 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   fire. In such a zone, schedule at 01:00 or later.
 - **`L`, `W` and `#` are go-quartz's.** A day field using them (`L`, `L-2`,
   `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
-  are go-quartz's as computed; a go-quartz bug in them is not caught.
+  are go-quartz's as computed; a go-quartz bug in them is not caught. `d#5`
+  is the exception: the scheduler finds its fires among go-quartz's fires on
+  every d (see Cron expressions).
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
   so `List` and `Get` called before it return a nil `NextFireAt` for every
   schedule, enabled or not.
