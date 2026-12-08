@@ -190,6 +190,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `0 0 0 29 2 ? 2029-2031` are refused, `0 0 0 29 2 ?` and
   `0 0 0 29 2 ? 2028` are accepted. A day-of-month field of `*`, `?` or one
   using `L` or `W` is not checked, since it comes every month.
+- A day of the week `d#5`, the fifth d of the month, with a year field must
+  name a month that has a fifth d in one of the years it names, past years
+  included: `0 0 1 ? 2 7#5 2025,2036,2037` is refused, since no February of
+  those years has five Saturdays. go-quartz alone would search for one until
+  the stack overflows, which crashes the process. Without a year field, or
+  with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
+  accepted, and so is `0 0 1 ? 2 7#5 2048`.
 - A schedule fires on its cron's dates only. go-quartz computes from now the
   first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
   `Reload`) or after a fire the scheduler missed, as after the host slept. From

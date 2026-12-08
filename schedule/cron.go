@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/reugn/go-quartz/quartz"
 )
@@ -190,7 +191,9 @@ func invalidCron(expr string, detail error) error {
 // 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They
 // catch what go-quartz parses but fires at a wrong time: a value outside its
 // field's range in a list, or a year after MaxCronYear (see fieldsInRange),
-// and a date that never exists, as 30 February (see datesExist).
+// and a date that never exists, as 30 February (see datesExist). They also
+// catch a d#5 cron whose year field names no month with a fifth d, which
+// crashes go-quartz (see fifthWeekdayExists).
 func checkCron(expr string) error {
 	if err := quartz.ValidateCronExpression(expr); err != nil {
 		return err
@@ -205,6 +208,9 @@ func checkCron(expr string) error {
 		return errors.New(reason)
 	}
 	if reason := datesExist(fields); reason != "" {
+		return errors.New(reason)
+	}
+	if reason := fifthWeekdayExists(fields); reason != "" {
 		return errors.New(reason)
 	}
 	return nil
@@ -301,6 +307,54 @@ func datesExist(fields []string) string {
 			MaxCronYear)
 	}
 	return ""
+}
+
+// fifthWeekdayExists checks that fields, a valid Quartz cron of 6 or 7 fields
+// whose numbers are in range (fieldsInRange), names a month that has a fifth
+// of the day of the week of a d#5 day-of-week field, and returns why it does
+// not, or "". Only a year field can name no such month: every month has a
+// fifth d in some years, February in some leap years. go-quartz searches the
+// months the cron names for a fifth d, cycling through a year field's years
+// forever, so it recurses until the stack overflows, which crashes the
+// process. As with 29 February (see datesExist), a past year counts.
+func fifthWeekdayExists(fields []string) string {
+	if len(fields) < 7 {
+		return ""
+	}
+	day, ok := fifthWeekday(fields[5])
+	if !ok {
+		return ""
+	}
+	days, okDay := cronValues(day, 1, 7, weekdayNames)
+	months, okMonths := cronValues(fields[4], 1, 12, monthNames)
+	years, okYears := cronValues(fields[6], 1970, MaxCronYear, nil)
+	if !okDay || !okMonths || !okYears {
+		return ""
+	}
+	weekday := time.Weekday(days[0] - 1)
+	for _, y := range years {
+		for _, m := range months {
+			first := time.Date(y, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
+			// The first d of the month, then four weeks on.
+			fifth := 1 + (int(weekday)-int(first.Weekday())+7)%7 + 28
+			if fifth <= first.AddDate(0, 1, -1).Day() {
+				return ""
+			}
+		}
+	}
+	return fmt.Sprintf("never fires: no month it names has a fifth %s", weekday)
+}
+
+// fifthWeekday returns the day of the week of field, a day-of-week field of a
+// valid Quartz cron, as written, when field is d#5: the fifth d of a month.
+// go-quartz reads the 5 as a number, so d#05 is d#5 too.
+func fifthWeekday(field string) (day string, ok bool) {
+	day, n, found := strings.Cut(field, "#")
+	if !found {
+		return "", false
+	}
+	v, err := strconv.Atoi(n)
+	return day, err == nil && v == 5
 }
 
 // daysInMonth is the number of days of each month in a year that is not a

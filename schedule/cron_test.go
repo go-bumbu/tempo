@@ -401,6 +401,44 @@ func TestValidateCronDatesExist(t *testing.T) {
 	}
 }
 
+// TestValidateCronNeedsAFifthWeekday pins that a d#5 cron with a year field
+// must name a month that has a fifth d. go-quartz searches the months the year
+// field names for one forever, recursing until the stack overflows, which
+// crashes the process.
+func TestValidateCronNeedsAFifthWeekday(t *testing.T) {
+	refused := []struct {
+		expr string
+		want string
+	}{
+		{expr: "0 0 1 ? 2 7#5 2025,2036,2037", want: "never fires: no month it names has a fifth Saturday"},
+		{expr: "0 0 0 ? 4 2#5 2027", want: "never fires: no month it names has a fifth Monday"},
+		{expr: "0 0 1 ? 2 SAT#5 2027-2030", want: "never fires: no month it names has a fifth Saturday"},
+		{expr: "0 0 1 ? 2 sat#05 2027-2030", want: "never fires: no month it names has a fifth Saturday"},
+	}
+	for _, tc := range refused {
+		err := ValidateCron(tc.expr)
+		if !errors.Is(err, ErrInvalidCron) {
+			t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", tc.expr, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected the error to say %q, got %v", tc.want, err)
+		}
+	}
+	for _, expr := range []string{
+		"0 0 1 ? 2 7#5",      // without a year field, a February with five Saturdays comes
+		"0 0 1 ? 2 7#5 *",    // so it does with every year
+		"0 0 1 ? 2 7#5 2048", // 1 February 2048 is a Saturday
+		"0 0 0 ? 4 5#5 2027", // April 2027 has five Thursdays
+		"0 0 1 ? 2 7#4 2027",
+		"0 0 1 ? 2 7L 2027",
+	} {
+		if err := ValidateCron(expr); err != nil {
+			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)
+		}
+	}
+}
+
 // TestDatesExistLeavesRangesToFieldsInRange pins that the date check refuses
 // only a date that never exists: a field it cannot read is fieldsInRange's to
 // refuse, so the date check lets it through.
