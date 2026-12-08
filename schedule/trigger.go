@@ -29,8 +29,8 @@ import (
 // the cron with day of month `*` (see everyDay). It takes the other days of L,
 // W and # from go-quartz unchecked.
 //
-// go-quartz bounds an hour field of `*` at 59, so after 23:00 it fires at
-// 00:00 the next day, a date it has not checked: `0 0 * L * ?` fires on
+// go-quartz bounds an hour field of `*` or `?` at 59, so after 23:00 it fires
+// at 00:00 the next day, a date it has not checked: `0 0 * L * ?` fires on
 // 1 October after 23:00 on 30 September. cronTrigger asks it for the hours
 // 0-23 instead, the same cron, which it gets right.
 //
@@ -39,16 +39,17 @@ import (
 // reports such a cron as expired.
 type cronTrigger struct {
 	// quartz is go-quartz's CronTrigger for the cron, in loc, with an hour
-	// field of `*` as 0-23, and for d#5, with d in its place (see fifth).
+	// field of `*` or `?` as 0-23, and for d#5, with d in its place (see
+	// fifth).
 	quartz quartz.Trigger
 	loc    *time.Location
 	// fields holds the values each field of the cron names, second to year,
 	// in Quartz numbering (day of the week 1 is Sunday). A d#5 field holds d
-	// (see fifth), and an hour field of `*` holds 0 to 23, as go-quartz is
-	// asked for them. A nil set takes every value: `*` and `?`, a year field
-	// the cron does not have, and a field using L or W, or # other than d#5.
-	// cronTrigger does not check the days of those fields, and takes
-	// go-quartz's.
+	// (see fifth), and an hour field of `*` or `?` holds 0 to 23, as
+	// go-quartz is asked for them. A nil set takes every value: `*` and `?`,
+	// a year field the cron does not have, and a field using L or W, or #
+	// other than d#5. cronTrigger does not check the days of those fields,
+	// and takes go-quartz's.
 	fields [7]valueSet
 	// fifth is set for a cron whose day-of-week field is d#5. go-quartz gets
 	// d#5 wrong, so quartz is built from the cron with d in its place, and
@@ -96,10 +97,11 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 	// go-quartz is asked for an equivalent cron where it gets the one as
 	// written wrong.
 	rewritten := false
-	if tokens[2] == "*" {
-		// go-quartz bounds an hour field of `*` at 59, not 23: after 23:00 it
-		// steps to hour 24, which time.Date turns into 00:00 the next day,
-		// without moving the day field on. With 0-23 it does.
+	if tokens[2] == "*" || tokens[2] == "?" {
+		// go-quartz reads an hour field of `?` as `*`, and bounds `*` at 59,
+		// not 23: after 23:00 it steps to hour 24, which time.Date turns into
+		// 00:00 the next day, without moving the day field on. With 0-23 it
+		// does.
 		tokens[2] = "0-23"
 		rewritten = true
 	}
