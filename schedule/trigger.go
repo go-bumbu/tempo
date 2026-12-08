@@ -200,7 +200,9 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // daylight saving repeats fires in its first pass. When the cron names the
 // date but go-quartz may have skipped named days of the week before it (see
 // mayHaveSkipped), the search goes on from the first instant of the fire's
-// month, which fires itself when the cron names it.
+// month, which fires itself when the cron names it. Where daylight saving
+// repeats that midnight, the month starts at its first pass, so a fire there
+// does not fire again in the second.
 //
 // When the cron does not name the date, go-quartz rolled a day the month lacks
 // into this month, and skipped what came before in it, such as the 1st of
@@ -212,10 +214,12 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // month is in the evening before, from which go-quartz rolls the 31st of `31`
 // after 30 September into the 1st again.
 //
-// Where a daylight saving change that skips wall time comes at such a first
-// instant, as east of UTC, where time.Date gives the change for a midnight it
-// skips, a fire at a wall time the change skips comes the length of the gap
-// later, and fires before the search goes on (see fireAtStartOf).
+// Where a daylight saving change that skips wall time comes at the instant the
+// search goes on from, a fire at a wall time the change skips comes the length
+// of the gap later, and fires before the search goes on (see fireAtStartOf).
+// The search goes on from such a change at a midnight the change skips: east
+// of UTC, time.Date gives the change for that midnight, and west of it,
+// dayAfter does.
 //
 // It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
 // fire left, when go-quartz returns a time at or before the one it searched
@@ -249,10 +253,17 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 		if next <= from || at.Year() > MaxCronYear {
 			return 0, quartz.ErrTriggerExpired
 		}
+		// first is the first instant time.Date gives for at's month, in the
+		// first pass where daylight saving repeats that midnight: east of
+		// UTC, time.Date gives the second pass, and a search from it would
+		// fire hour 0 of the 1st again after a fire in the first pass.
 		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
-		// restart is the first instant time.Date gives for a date, where the
-		// search goes on unless fireAtStartOf finds the fire; it is always
-		// after from.
+		if _, delta, ok := inRepeat(first); ok {
+			first = first.Add(-delta)
+		}
+		// restart is where the search goes on unless fireAtStartOf finds the
+		// fire there: first, or the first instant of the day after at (see
+		// dayAfter). It is always after from.
 		var restart time.Time
 		switch {
 		case t.onDate(at):
@@ -272,15 +283,17 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 	}
 }
 
-// fireAtStartOf returns the cron's first fire at or after day, the first
-// instant time.Date gives for a date, and reports whether it is one a search
-// from day would miss: day itself, when the cron names it, or, when a change
-// that skips wall time comes at day, a fire on day's date at a wall time the
-// change skips, which comes the length of the gap later (see quartzNext). East
-// of UTC, time.Date gives that change for a midnight it skips: in Cairo, which
-// skipped midnight on Friday 2014-08-01, `0 30 0 ? * FRI` fires at 01:30 EEST.
-// A fire on a later date is left to the search from day, as go-quartz may have
-// skipped named days before it (see mayHaveSkipped).
+// fireAtStartOf returns the cron's first fire at or after day, where
+// NextFireTime's search goes on, and reports whether it is one a search from
+// day would miss: day itself, when the cron names it, or, when a change that
+// skips wall time comes at day, a fire on day's date at a wall time the change
+// skips, which comes the length of the gap later (see quartzNext). day is such
+// a change where the change skips the midnight that starts day's date: east of
+// UTC, time.Date gives the change for that midnight, and west of it, dayAfter
+// does. In Cairo, which skipped midnight on Friday 2014-08-01,
+// `0 30 0 ? * FRI` fires at 01:30 EEST. A fire on a later date is left to the
+// search from day, as go-quartz may have skipped named days before it (see
+// mayHaveSkipped).
 func (t *cronTrigger) fireAtStartOf(day time.Time) (int64, bool) {
 	if t.firesAt(day) {
 		return day.UnixNano(), true

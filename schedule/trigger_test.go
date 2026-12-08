@@ -1279,6 +1279,7 @@ func TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC(t *testing.T) {
 	berlin := loadLocation(t, "Europe/Berlin")
 	cairo := loadLocation(t, "Africa/Cairo")
 	amman := loadLocation(t, "Asia/Amman")
+	gaza := loadLocation(t, "Asia/Gaza")
 	cest := time.FixedZone("CEST", 2*3600)
 	cet := time.FixedZone("CET", 3600)
 	eest := time.FixedZone("EEST", 3*3600)
@@ -1376,6 +1377,19 @@ func TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC(t *testing.T) {
 				want: []time.Time{time.Date(2021, 10, 29, 0, 15, 0, 0, eet)},
 			},
 			loc: amman,
+		},
+		{
+			// Gaza repeated Friday 00:00 to 01:00, EEST then EET, on
+			// 2004-10-01, the 1st of a month. The search goes on from the start
+			// of that month, after a fire in its first pass. Before: 00:30 EEST
+			// and again 00:30 EET.
+			fireCase: fireCase{
+				name: "00:30 on Fridays where midnight on the 1st repeats",
+				cron: "0 30 0 ? * FRI",
+				from: time.Date(2004, 9, 24, 0, 30, 0, 0, eest),
+				want: []time.Time{time.Date(2004, 10, 1, 0, 30, 0, 0, eest), time.Date(2004, 10, 8, 0, 30, 0, 0, eet)},
+			},
+			loc: gaza,
 		},
 	}
 	for _, tc := range tests {
