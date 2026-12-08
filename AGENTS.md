@@ -75,7 +75,6 @@ the project, not a usage reference.
   `docs/agents/`, and the capability list in `README.md` when a capability is
   added or removed. The pages describe current behavior, known issues
   included; when you fix one, update the page that warns about it.
-- **`TODO.md`** is managed by the `todo` terminal app. Keep its format; the
-  comment at the top of the file describes it.
+- **Tasks** live in galdr, project `TEMPO`, not in a file in the repo.
 - **Commits and PR titles** use Conventional Commits, for example
   `feat(runner): ...` or `fix(filelog): ...`, with `!` for a breaking change.
