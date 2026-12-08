@@ -64,11 +64,14 @@ type Schedule struct {
 
 // ScheduleInfo is a Schedule plus the one thing a caller cannot derive itself.
 //
-// An Enabled schedule with a nil NextFireAt is not running. That is the only
-// signal available for a row Reload warn-skipped because its cron no longer
-// parses: the store still says Enabled: true, since Reload does not write, while
-// List and Get report no next fire time because no job was registered. Treat the
-// combination as "broken cron" and re-save the schedule to clear it.
+// After Start, an Enabled schedule with a nil NextFireAt is not running. That is
+// the only signal for a row Reload warn-skipped: the store still says Enabled:
+// true, since Reload does not write, while List and Get report no next fire time
+// because no job is registered. Either the cron no longer parses (ValidateCron
+// fails; fix the cron and re-save the schedule) or it never fires again (its
+// dates have all passed, which is also what happens after a cron's last fire;
+// give it a new cron or disable it). Before Start, every schedule has a nil
+// NextFireAt.
 type ScheduleInfo struct {
 	Schedule
 	// NextFireAt is read from the live trigger. It is nil — and omitted from the

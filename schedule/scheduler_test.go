@@ -277,6 +277,55 @@ func TestStart(t *testing.T) {
 	})
 }
 
+// TestStartSkipsAnExpiredSchedule pins what happens to an enabled schedule whose
+// cron never fires again. Create refuses one, so it reaches the store only by a
+// direct write: stored before its last date passed, or restored from a backup.
+// Start must skip it with a log line that says why, and run the others.
+func TestStartSkipsAnExpiredSchedule(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemStore()
+	expired := Schedule{ID: uuid.New(), TaskName: "old", Cron: expiredCron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+	valid := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 0 2 * * *", Enabled: true, CreatedAt: time.Unix(2, 0)}
+	if err := st.Save(ctx, expired); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := st.Save(ctx, valid); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	log, buf := captureLogger()
+	enq := &fakeEnqueuer{}
+	s, err := New(Cfg{Store: st, Enqueuer: enq, Logger: log})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s.newTrigger = cronAwareTrigger(10 * time.Millisecond)
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("expected the expired row to be skipped, not to fail Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.ShutDown(ctx)
+	})
+
+	for _, c := range waitForCalls(t, enq, 1) {
+		if c.name != valid.TaskName {
+			t.Errorf("expected only %q to fire, got %q", valid.TaskName, c.name)
+		}
+	}
+	if !strings.Contains(buf.String(), `msg="skipping schedule: cron never fires again" component=tempo/schedule scheduleId=`+expired.ID.String()) {
+		t.Errorf("expected the expired schedule to be logged as never firing again, got:\n%s", buf.String())
+	}
+	got, err := s.Get(ctx, expired.ID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.Enabled || got.NextFireAt != nil {
+		t.Errorf("expected the store untouched and no next fire, got Enabled=%v NextFireAt=%v", got.Enabled, got.NextFireAt)
+	}
+}
+
 // TestStartFailureIsCleanAndRetryable pins what a failed Start leaves behind. A
 // scheduler left "started" with quartz running and zero jobs is the exact state
 // to avoid: every write method passes its guard, and a caller who retries Start
@@ -360,6 +409,62 @@ func TestReload(t *testing.T) {
 			t.Errorf("expected the store error, got %v", err)
 		}
 	})
+}
+
+// TestReloadLogsWhyAScheduleIsSkipped pins that each reason a row is skipped
+// gets its own message, so an operator can tell a broken cron from an expired
+// one.
+func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name       string
+		cron       string
+		newTrigger func(expr string) (quartz.Trigger, error)
+		wantMsg    string
+	}{
+		{
+			name:       "expired cron",
+			cron:       expiredCron,
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron never fires again",
+		},
+		{
+			name:       "cron that does not parse",
+			cron:       "not a cron",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron no longer parses",
+		},
+		{
+			name: "any other failure",
+			cron: "0 0 2 * * *",
+			newTrigger: func(string) (quartz.Trigger, error) {
+				return nil, errors.New("trigger boom")
+			},
+			wantMsg: "skipping schedule",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewMemStore()
+			sch := Schedule{ID: uuid.New(), TaskName: "scan", Cron: tc.cron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+			if err := st.Save(ctx, sch); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			log, buf := captureLogger()
+			s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: log})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			s.newTrigger = tc.newTrigger
+			if err := s.Reload(ctx); err != nil {
+				t.Fatalf("expected the row to be skipped, not to fail Reload: %v", err)
+			}
+			want := `level=WARN msg="` + tc.wantMsg + `" component=tempo/schedule scheduleId=` + sch.ID.String()
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("expected a line containing\n%s\ngot:\n%s", want, buf.String())
+			}
+		})
+	}
 }
 
 func TestReadsReportNextFireAt(t *testing.T) {

@@ -29,9 +29,10 @@ Set the runner up first (handlers registered, `StartBg` called), and on
 shutdown stop the scheduler before the runner.
 
 - `Start` loads the store and starts firing. It fails when the store cannot be
-  read, and a failed `Start` can be retried. A schedule whose cron no longer
-  parses is skipped with a warning. Calling `Start` again after it succeeded
-  does nothing.
+  read, and a failed `Start` can be retried. An enabled schedule that cannot
+  be registered is skipped with a warning that says why: `skipping schedule:
+  cron no longer parses` or `skipping schedule: cron never fires again`.
+  Calling `Start` again after it succeeded does nothing.
 - `ShutDown(ctx)` stops firing and waits for in-flight fires. It returns
   `schedule.ErrUnsafeStop` when ctx ends first. `Wait()` blocks until it has
   finished.
@@ -52,9 +53,10 @@ type Schedule struct {
 
 Several schedules may share a `TaskName`, which gives one task several
 cadences with different params. `List` and `Get` return `ScheduleInfo`, which
-adds `NextFireAt` (nil when disabled or not registered). An enabled schedule
-with a nil `NextFireAt` has a cron that no longer parses; save it again to fix
-it.
+adds `NextFireAt` (nil when disabled or not registered). After `Start`, an
+enabled schedule with a nil `NextFireAt` is not running: either its cron no
+longer parses (`ValidateCron` fails; fix it and save it again) or it never
+fires again (see Limits).
 
 ## Operations
 
@@ -148,6 +150,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   logged at Warn and not retried.
 - **A fire for a name with no handler** is enqueued, and the task fails. Delete
   an entity's schedules before you unregister its task.
+- **An expired schedule stays enabled.** A schedule whose dates have all
+  passed, such as `0 0 0 1 1 ? 2020`, has no next fire. `Create`, `Update` and
+  `SetEnabled` refuse to enable one, but a row stored before its last date
+  passed, or restored from a backup, is still enabled in the store. `Start` and
+  `Reload` skip it with the warning `skipping schedule: cron never fires
+  again`, and do not write to the store, so it stays `Enabled` with a nil
+  `NextFireAt`. A running schedule also loses its job after its last fire.
+  Give it a new cron or disable it.
+- **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
+  so `List` and `Get` called before it return a nil `NextFireAt` for every
+  schedule, enabled or not.
 
 ## `dbschedule`
 

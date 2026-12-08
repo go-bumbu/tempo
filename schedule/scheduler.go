@@ -112,8 +112,9 @@ func New(cfg Cfg) (*Scheduler, error) {
 // Start returns an error when the store cannot be read: a scheduler silently
 // running with no schedules is worse than one that refuses to boot. A failed
 // Start leaves the Scheduler stopped rather than half-up, so a retry genuinely
-// retries. Individual rows whose cron no longer parses are skipped with a
-// warning. Calling Start again after it has succeeded is a no-op.
+// retries. Individual rows that cannot be registered, because their cron no
+// longer parses or never fires again, are skipped with a warning that says
+// which. Calling Start again after it has succeeded is a no-op.
 func (s *Scheduler) Start(ctx context.Context) error {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil
@@ -158,8 +159,11 @@ func (s *Scheduler) Wait() {
 
 // Reload rebuilds the running jobs from the store. Use it after something other
 // than this Scheduler wrote to the store — a backup restore, manual SQL. Rows
-// whose cron no longer parses are skipped with a warning rather than failing the
-// whole reload, since the store may have been written by an older version.
+// that cannot be registered are skipped with a warning rather than failing the
+// whole reload: a cron that no longer parses, since the store may have been
+// written by an older version, or a cron that never fires again, since its
+// dates may have passed while it was stored. Reload does not write to the
+// store, so a skipped row stays Enabled.
 func (s *Scheduler) Reload(ctx context.Context) error {
 	list, err := s.store.List(ctx)
 	if err != nil {
@@ -175,7 +179,14 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 			continue
 		}
 		if err := s.scheduleLocked(sch); err != nil {
-			s.log.Warn("skipping schedule",
+			msg := "skipping schedule"
+			switch {
+			case errors.Is(err, ErrCronExpired):
+				msg = "skipping schedule: cron never fires again"
+			case errors.Is(err, quartz.ErrCronParse):
+				msg = "skipping schedule: cron no longer parses"
+			}
+			s.log.Warn(msg,
 				slog.String("component", "tempo/schedule"),
 				slog.String("scheduleId", sch.ID.String()),
 				slog.String("task", sch.TaskName),
