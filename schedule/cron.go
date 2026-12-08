@@ -19,11 +19,12 @@ import (
 // go-quartz requires the Quartz form.
 //
 // The day-of-week translation covers what Unix cron itself can express: plain
-// numbers, lists, ranges and steps, with named days and wildcards left alone,
-// except SUN at the end of a range that starts on another day, which counts as
-// 7: "SAT-SUN" becomes "SAT-7,1". A range that ends on Sunday as 7 or SUN is rewritten, because
-// Quartz counts Sunday first: "5-7" becomes "6-7,1" and "1-7/2" becomes
-// "2,4,6,1".
+// numbers, lists, ranges and steps. Numbers are translated; wildcards and named
+// days are left alone, except in a range whose end is spelled 7 or SUN and
+// whose start is not. Quartz counts Sunday first, so such a range is rewritten,
+// with SUN at the end counting as 7: "5-7" becomes "6-7,1", "SAT-SUN" becomes
+// "SAT-7,1" and "0-SUN" becomes "1-7". With a step it is expanded to day
+// numbers, a named start included: "1-7/2" and "MON-7/2" both become "2,4,6,1".
 // Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
 // the second occurrence — are passed through as-is, so a 5-field expression
 // carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2" fires
@@ -53,15 +54,18 @@ func translateDayOfWeek(field string) string {
 // translateDayPart translates one list element: a day or a range, either one
 // with an optional step. Numbers are translated; wildcards, names and
 // Quartz-only tokens pass through, and so do numbers outside 0-7, which
-// go-quartz then rejects. The one name that does not pass through is SUN at
-// the end of a range that starts on another day, which counts as 7: "SAT-SUN"
-// becomes "SAT-7,1".
+// go-quartz then rejects.
 //
-// A range that ends on Sunday written as 7 or SUN cannot keep its shape,
-// because Quartz counts Sunday as 1, the first day. It becomes the range up to
-// Saturday plus Sunday ("5-7" becomes "6-7,1", "0-7" becomes "1-7"), and with
-// a step it is expanded to its days, counting from the Unix start ("1-7/2"
-// becomes "2,4,6,1").
+// The exception is a range whose end is spelled 7 or SUN (see isSeventhDay)
+// and whose start is not. It cannot keep its shape, because Quartz counts
+// Sunday as 1, the first day. Without a step it becomes the range up to
+// Saturday plus Sunday, and a named start is kept: "5-7" becomes "6-7,1",
+// "SAT-SUN" becomes "SAT-7,1", and "0-7" and "0-SUN" become "1-7". With a step
+// it is expanded to its days, counting from the Unix start, so a named start
+// becomes a number too: "1-7/2" and "MON-7/2" both become "2,4,6,1". When the
+// start or step cannot be expanded, the element gets the plain translation and
+// go-quartz rejects it. A range with Sunday spelled 7 or SUN at both ends also
+// gets the plain translation and stays Sunday only.
 func translateDayPart(part string) string {
 	base, step, hasStep := strings.Cut(part, "/")
 	start, end, isRange := strings.Cut(base, "-")
