@@ -30,6 +30,11 @@ var (
 	ErrScheduleNotFound = errors.New("schedule not found")
 	// ErrScheduleExists is returned by Create when the supplied id is already taken.
 	ErrScheduleExists = errors.New("schedule already exists")
+	// ErrCronExpired is returned by Create, Update and SetEnabled when an enabled
+	// schedule's cron has no fire time left, for example a year field of past
+	// years only. The save is undone. The error also matches
+	// quartz.ErrTriggerExpired.
+	ErrCronExpired = errors.New("cron never fires again")
 	// ErrNotStarted is returned by write methods called before Start.
 	ErrNotStarted = errors.New("scheduler not started")
 	// ErrUnsafeStop is returned when ShutDown's context expires before all

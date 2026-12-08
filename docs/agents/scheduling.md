@@ -60,9 +60,9 @@ it.
 
 | Call | Notes |
 |---|---|
-| `Create(ctx, s)` | Validates the cron and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized 6-field cron. |
-| `Update(ctx, s)` | Replaces the whole schedule identified by `s.ID`, keeping `CreatedAt`. Fields left zero are stored zero, so an `Enabled` you forgot to set disables the schedule. Read, modify, write. |
-| `SetEnabled(ctx, id, on)` | Pauses or resumes without touching anything else. |
+| `Create(ctx, s)` | Validates the cron and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized 6-field cron. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
+| `Update(ctx, s)` | Replaces the whole schedule identified by `s.ID`, keeping `CreatedAt`. Fields left zero are stored zero, so an `Enabled` you forgot to set disables the schedule. Read, modify, write. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
+| `SetEnabled(ctx, id, on)` | Pauses or resumes without touching anything else. Returns `ErrCronExpired` when resuming a schedule whose cron never fires again. |
 | `Delete(ctx, id)` | Removes the schedule and its job. |
 | `Trigger(ctx, id)` | Enqueues the schedule's task now with its stored params, enabled or not. Works before `Start` and after `ShutDown`. Returns the task id; for a singleton task, the id of the task already in flight. |
 | `List(ctx)`, `Get(ctx, id)` | Read, with `NextFireAt`. There is no lookup by task name: filter `List` on `TaskName`. |
@@ -71,6 +71,14 @@ it.
 `Create`, `Update`, `SetEnabled` and `Delete` return `ErrNotStarted` before
 `Start`. Each one persists and reschedules in one call, so the store and the
 running jobs stay in step.
+
+`Create`, `Update` and `SetEnabled` return `ErrCronExpired` when an enabled
+schedule's cron has no fire time left, for example `0 0 0 1 1 ? 2020`, whose
+year field holds only past years. The write is undone, so the store keeps what
+it held before. The error also matches `quartz.ErrTriggerExpired`, but match
+`schedule.ErrCronExpired` so you need not import go-quartz. `ValidateCron`
+checks syntax only and accepts such a cron, and a disabled schedule may store
+one.
 
 ```go
 // Change a schedule's cron: read, modify, write.

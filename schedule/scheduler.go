@@ -241,6 +241,10 @@ func (s *Scheduler) scheduleLocked(sch Schedule) error {
 		log:      s.log,
 	}
 	if err := s.qs.ScheduleJob(quartz.NewJobDetail(job, jobKey(sch.ID)), trigger); err != nil {
+		if errors.Is(err, quartz.ErrTriggerExpired) {
+			// Keep the quartz error in the chain for callers that match it.
+			return fmt.Errorf("schedule: register job %s: %w: %w", sch.ID, ErrCronExpired, err)
+		}
 		return fmt.Errorf("schedule: register job %s: %w", sch.ID, err)
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,27 @@ func newTestSchedulerInterval(t *testing.T, every time.Duration) (*Scheduler, *M
 		_ = s.ShutDown(ctx)
 	})
 	return s, st, enq
+}
+
+// expiredCron parses, but its year field holds only past years, so it never
+// fires again.
+const expiredCron = "0 0 0 1 1 ? 2020"
+
+// cronAwareTrigger is a trigger builder for tests that need the cron to matter.
+// It builds the real cron trigger, so a bad or expired expression fails exactly
+// as in production, and swaps a live one for a SimpleTrigger firing every
+// interval, so tests need not wait for cron's one-second granularity.
+func cronAwareTrigger(every time.Duration) func(expr string) (quartz.Trigger, error) {
+	return func(expr string) (quartz.Trigger, error) {
+		cron, err := quartz.NewCronTriggerWithLoc(expr, time.UTC)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := cron.NextFireTime(time.Now().UnixNano()); err != nil {
+			return cron, nil
+		}
+		return quartz.NewSimpleTrigger(every), nil
+	}
 }
 
 // jobKeys returns the string keys of every job currently registered.
@@ -650,6 +672,71 @@ func TestCreateUndoesTheSaveWhenRegistrationFails(t *testing.T) {
 	if len(list) != 0 {
 		t.Errorf("expected the save to be undone, got %d schedules", len(list))
 	}
+}
+
+// TestWritesRejectAnExpiredCron pins that a cron whose dates have all passed is
+// reported with ErrCronExpired, so callers need not import go-quartz, while
+// quartz.ErrTriggerExpired stays in the chain for callers that match it already.
+func TestWritesRejectAnExpiredCron(t *testing.T) {
+	ctx := context.Background()
+	wantExpired := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrCronExpired) {
+			t.Errorf("expected ErrCronExpired, got %v", err)
+		}
+		if !errors.Is(err, quartz.ErrTriggerExpired) {
+			t.Errorf("expected quartz.ErrTriggerExpired in the chain, got %v", err)
+		}
+	}
+	newScheduler := func(t *testing.T) (*Scheduler, *MemStore) {
+		t.Helper()
+		s, st, _ := newTestScheduler(t)
+		s.newTrigger = cronAwareTrigger(time.Hour)
+		return s, st
+	}
+
+	t.Run("create", func(t *testing.T) {
+		s, st := newScheduler(t)
+		_, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: expiredCron, Enabled: true})
+		wantExpired(t, err)
+		if list, _ := st.List(ctx); len(list) != 0 {
+			t.Errorf("expected nothing to be persisted, got %d schedules", len(list))
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		s, st := newScheduler(t)
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "0 2 * * *", Enabled: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		updated := created.Schedule
+		updated.Cron = expiredCron
+		_, err = s.Update(ctx, updated)
+		wantExpired(t, err)
+		stored, _ := st.Get(ctx, created.ID)
+		if !reflect.DeepEqual(stored, created.Schedule) {
+			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, created.Schedule)
+		}
+		if !hasJob(t, s, created.ID) {
+			t.Error("expected the previous job to stay registered")
+		}
+	})
+
+	t.Run("set enabled", func(t *testing.T) {
+		s, st := newScheduler(t)
+		// A disabled schedule is not registered, so an expired cron is accepted.
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: expiredCron, Enabled: false})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		_, err = s.SetEnabled(ctx, created.ID, true)
+		wantExpired(t, err)
+		stored, _ := st.Get(ctx, created.ID)
+		if !reflect.DeepEqual(stored, created.Schedule) {
+			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, created.Schedule)
+		}
+	})
 }
 
 // TestSchedulerConcurrentCreates guards that the Scheduler's write path is
