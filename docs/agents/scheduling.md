@@ -223,9 +223,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   rest of the day: alone, it would fire `0 0 9,17 15W * ?` at 09:00 on
   2026-08-14, then on 2026-09-15. The scheduler takes the fires of a W day
   after a time on it from the cron with day of month `*`, so this cron also
-  fires at 17:00 on the 14th (see Limits for a `2W` case it misses). The
-  time of day is go-quartz's, which moves a fire out of an hour that daylight
-  saving skips:
+  fires at 17:00 on the 14th (see Limits for a `2W` case it misses). With an
+  hour field of `*`, go-quartz counts hours up to 59, so after 23:00 on an
+  `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
+  checked: alone, it would fire `0 0 * L * ?` on 2026-10-01 after 23:00 on
+  2026-09-30. The scheduler asks go-quartz for hours `0-23` instead, so this
+  cron fires on 2026-10-31. The time of day is go-quartz's, which moves a
+  fire out of an hour that daylight saving skips:
   `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
@@ -300,9 +304,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `Update` and `SetEnabled` refuse it with `ErrCronExpired`, and `Start` and
   `Reload` skip it with the warning. For example, in Santiago,
   `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires until
-  the next registration, and so does `0 0,30,56 * ? * 7`, which runs on
-  Saturdays only: it fires at 23:00, 23:30 and 23:56 on 2025-09-06, then
-  expires. A cron that runs every so many minutes has fires in hour 0 too:
+  the next registration. A cron that runs every so many minutes has fires in
+  hour 0 too:
   `0 0,30 * * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires, while
   `0 0 * * * ?` goes on at 01:00 on the 7th. To keep it running, give the hour
   field as `1-23`, as in `0 0,30 1-23 * * ?`, and give up its 00:xx fires. At
@@ -311,10 +314,11 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
 - **The days of `L`, `W` and `#` are go-quartz's.** For a day field using
   them (`L`, `L-2`, `15W`, `LW`, `6L`, `6#3`), the scheduler checks only the
   month and year of a fire, not its day, so a go-quartz bug in those days is
-  not caught. It corrects the two it knows (see Cron expressions): it asks
-  go-quartz for every d of `d#5` and keeps those from the 29th on, and it
-  takes the fires of a W day after a time on it from the cron with day of
-  month `*`. One `2W` case stays wrong (next entry).
+  not caught. It corrects the three it knows (see Cron expressions): it asks
+  go-quartz for every d of `d#5` and keeps those from the 29th on, it takes
+  the fires of a W day after a time on it from the cron with day of month
+  `*`, and it asks for an hour field of `*` as `0-23`. One `2W` case stays
+  wrong (next entry).
 - **`2W` can skip a month.** When go-quartz reaches a month the cron names
   from a month or year it does not name, and `2W` in that month is Friday the
   1st (the 2nd is a Saturday), it skips the month. When the month it reaches

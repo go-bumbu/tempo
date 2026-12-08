@@ -29,18 +29,24 @@ import (
 // the cron with day of month `*` (see everyDay). It takes the other days of L,
 // W and # from go-quartz unchecked.
 //
+// go-quartz bounds an hour field of `*` at 59, so after 23:00 it fires at
+// 00:00 the next day, a date it has not checked: `0 0 * L * ?` fires on
+// 1 October after 23:00 on 30 September. cronTrigger asks it for the hours
+// 0-23 instead, the same cron, which it gets right.
+//
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
 // reports such a cron as expired.
 type cronTrigger struct {
-	// quartz is go-quartz's CronTrigger for the cron, in loc, or for d#5, for
-	// the cron with d in its place (see fifth).
+	// quartz is go-quartz's CronTrigger for the cron, in loc, with an hour
+	// field of `*` as 0-23, and for d#5, with d in its place (see fifth).
 	quartz quartz.Trigger
 	loc    *time.Location
 	// fields holds the values each field of the cron names, second to year,
 	// in Quartz numbering (day of the week 1 is Sunday). A d#5 field holds d
-	// (see fifth). A nil set takes every value: `*` and `?`, a year field the
-	// cron does not have, and a field using L or W, or # other than d#5.
+	// (see fifth), and an hour field of `*` holds 0 to 23, as go-quartz is
+	// asked for them. A nil set takes every value: `*` and `?`, a year field
+	// the cron does not have, and a field using L or W, or # other than d#5.
 	// cronTrigger does not check the days of those fields, and takes
 	// go-quartz's.
 	fields [7]valueSet
@@ -49,8 +55,9 @@ type cronTrigger struct {
 	// onDate takes only days from the 29th on: the fifth d of a month.
 	fifth bool
 	// everyDay is set for a cron whose day-of-month field uses W: go-quartz's
-	// CronTrigger for the cron with day of month `*`, which supplies the fires
-	// of a W day after a time on it (see laterOnWDay).
+	// CronTrigger for the cron quartz is built from, with day of month `*`,
+	// which supplies the fires of a W day after a time on it (see
+	// laterOnWDay).
 	everyDay    quartz.Trigger
 	description string // go-quartz's description of the cron as written
 }
@@ -86,15 +93,28 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 	if cron, ok := cronDescriptors[strings.Join(tokens, " ")]; ok {
 		tokens = strings.Fields(cron)
 	}
+	// go-quartz is asked for an equivalent cron where it gets the one as
+	// written wrong.
+	rewritten := false
+	if tokens[2] == "*" {
+		// go-quartz bounds an hour field of `*` at 59, not 23: after 23:00 it
+		// steps to hour 24, which time.Date turns into 00:00 the next day,
+		// without moving the day field on. With 0-23 it does.
+		tokens[2] = "0-23"
+		rewritten = true
+	}
 	if day, ok := fifthWeekday(tokens[5]); ok {
 		// go-quartz then never runs its code for #, which skips months and,
 		// where no month the cron names has a fifth d, recurses until the
 		// stack overflows.
 		tokens[5] = day
+		t.fifth = true
+		rewritten = true
+	}
+	if rewritten {
 		if t.quartz, err = quartz.NewCronTriggerWithLoc(strings.Join(tokens, " "), loc); err != nil {
 			return nil, err
 		}
-		t.fifth = true
 	}
 	if strings.Contains(tokens[3], "W") {
 		daily := slices.Clone(tokens)

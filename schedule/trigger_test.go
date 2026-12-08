@@ -368,6 +368,55 @@ func TestTrigger2WSkipsAMonthItEntersFromOneTheCronDoesNotName(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresEveryHourOfAnLWOrHashDay pins that the trigger New builds
+// moves from 23:00 on an L, W or # day of a cron with hour `*` to the next such
+// day. go-quartz bounds the hour at 59, so it steps from 23 to 24, which
+// time.Date turns into 00:00 the next day, a date the cron does not name.
+func TestTriggerFiresEveryHourOfAnLWOrHashDay(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	at := func(y int, m time.Month, d, h, min int) time.Time {
+		return time.Date(y, m, d, h, min, 0, 0, santiago)
+	}
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		// go-quartz: 2026-10-01 00:00.
+		{fireCase{name: "L from its last hour", cron: "0 0 * L * ?",
+			from: utc(2026, 9, 30, 23, 0), want: []time.Time{utc(2026, 10, 31, 0, 0)}}, time.UTC},
+		{fireCase{name: "L from the day before", cron: "0 0 * L * ?",
+			from: utc(2026, 9, 29, 23, 0), want: []time.Time{utc(2026, 9, 30, 0, 0)}}, time.UTC},
+		// go-quartz: 2026-10-30 00:00.
+		{fireCase{name: "L-2 from its last hour", cron: "0 0 * L-2 * ?",
+			from: utc(2026, 10, 29, 23, 0), want: []time.Time{utc(2026, 11, 28, 0, 0)}}, time.UTC},
+		// go-quartz: 2026-11-01 00:00.
+		{fireCase{name: "last Saturday from its last hour", cron: "0 0 * ? * 7L",
+			from: utc(2026, 10, 31, 23, 0), want: []time.Time{utc(2026, 11, 28, 0, 0)}}, time.UTC},
+		// go-quartz: 2026-10-06 00:00.
+		{fireCase{name: "first Monday from its last hour", cron: "0 0 * ? * 2#1",
+			from: utc(2026, 10, 5, 23, 30), want: []time.Time{utc(2026, 11, 2, 0, 0)}}, time.UTC},
+		// Thursday the 15th. go-quartz: 2026-01-16 00:00.
+		{fireCase{name: "15W from its last hour", cron: "0 0 * 15W * ?",
+			from: utc(2026, 1, 15, 23, 0), want: []time.Time{utc(2026, 2, 16, 0, 0)}}, time.UTC},
+		{fireCase{name: "1W from the day before", cron: "0 0 * 1W * ?",
+			from: utc(2026, 9, 30, 23, 0), want: []time.Time{utc(2026, 10, 1, 0, 0)}}, time.UTC},
+		// Santiago skips midnight on Sunday 2026-09-06: the day starts at 01:00.
+		{fireCase{name: "first Sunday where daylight saving skips its midnight", cron: "0 0 * ? * 1#1",
+			from: at(2026, 9, 5, 23, 0), want: []time.Time{at(2026, 9, 6, 1, 0)}}, santiago},
+		// go-quartz: 2026-09-07 00:00.
+		{fireCase{name: "first Sunday from its last hour in Santiago", cron: "0 0 * ? * 1#1",
+			from: at(2026, 9, 6, 23, 0), want: []time.Time{at(2026, 10, 4, 0, 0)}}, santiago},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
 // triggerFunc is a quartz.Trigger that returns the fires of a func.
 type triggerFunc func(prev int64) (int64, error)
 
@@ -430,6 +479,14 @@ func TestTriggerSearchesPastAMidnightDaylightSavingSkips(t *testing.T) {
 			cron: "* * 0 7 9 ?",
 			from: at(2025, 9, 1, 0, 0),
 			want: []time.Time{at(2026, 9, 7, 0, 0)},
+		},
+		{
+			// With hour `*` asked for as 0-23, go-quartz does not step to
+			// hour 24 after 23:56, the Sunday whose midnight is skipped.
+			name: "every hour of Saturdays",
+			cron: "0 0,30,56 * ? * 7",
+			from: at(2025, 9, 6, 23, 30),
+			want: []time.Time{at(2025, 9, 6, 23, 56), at(2025, 9, 13, 0, 0)},
 		},
 	}
 	for _, tc := range tests {
@@ -498,7 +555,7 @@ func TestTriggerRefusesACronGoQuartzCannotParse(t *testing.T) {
 }
 
 func TestTriggerDescriptionNamesTheCron(t *testing.T) {
-	for _, expr := range []string{"0 0 0 31 * ?", "0 0 12 ? * 1#5"} {
+	for _, expr := range []string{"0 0 0 31 * ?", "0 0 12 ? * 1#5", "0 0 * L * ?"} {
 		if got := builtTrigger(t, expr, time.UTC).Description(); !strings.Contains(got, expr) {
 			t.Errorf("expected the description to contain %q, got %q", expr, got)
 		}
