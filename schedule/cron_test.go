@@ -109,6 +109,12 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 		{dow: "7-SUN", want: "1-SUN", days: []time.Weekday{sun}},
 		{dow: "SUN-SUN", want: "SUN-SUN", days: []time.Weekday{sun}},
 
+		// A leading zero does not hide Sunday: 07 is 7.
+		{dow: "0-07", want: "1-7", days: everyDay},
+		{dow: "1-07", want: "2-7,1", days: everyDay},
+		{dow: "5-07/1", want: "6,7,1", days: []time.Weekday{sun, fri, sat}},
+		{dow: "07-7", want: "1-1", days: []time.Weekday{sun}},
+
 		// Forms that were already correct keep their stored string.
 		{dow: "0", want: "1", days: []time.Weekday{sun}},
 		{dow: "7", want: "1", days: []time.Weekday{sun}},

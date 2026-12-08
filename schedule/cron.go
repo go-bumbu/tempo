@@ -19,9 +19,11 @@ import (
 // go-quartz requires the Quartz form.
 //
 // The day-of-week translation covers what Unix cron itself can express: plain
-// numbers, lists, ranges and steps, with named days and wildcards left alone.
-// A range that ends on Sunday as 7 or SUN is rewritten, because Quartz counts
-// Sunday first: "5-7" becomes "6-7,1" and "1-7/2" becomes "2,4,6,1".
+// numbers, lists, ranges and steps, with named days and wildcards left alone,
+// except SUN at the end of a range that starts on another day, which counts as
+// 7: "SAT-SUN" becomes "SAT-7,1". A range that ends on Sunday as 7 or SUN is rewritten, because
+// Quartz counts Sunday first: "5-7" becomes "6-7,1" and "1-7/2" becomes
+// "2,4,6,1".
 // Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
 // the second occurrence — are passed through as-is, so a 5-field expression
 // carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2" fires
@@ -51,7 +53,9 @@ func translateDayOfWeek(field string) string {
 // translateDayPart translates one list element: a day or a range, either one
 // with an optional step. Numbers are translated; wildcards, names and
 // Quartz-only tokens pass through, and so do numbers outside 0-7, which
-// go-quartz then rejects.
+// go-quartz then rejects. The one name that does not pass through is SUN at
+// the end of a range that starts on another day, which counts as 7: "SAT-SUN"
+// becomes "SAT-7,1".
 //
 // A range that ends on Sunday written as 7 or SUN cannot keep its shape,
 // because Quartz counts Sunday as 1, the first day. It becomes the range up to
@@ -84,10 +88,13 @@ func translateDayPart(part string) string {
 }
 
 // isSeventhDay reports whether s spells Sunday as the last day of the Unix
-// week: 7 or SUN. A range with Sunday spelled this way at both ends, such as
-// "7-7" or "SUN-SUN", is Sunday only.
+// week: a number that reads as 7, such as 7 or 07, or SUN. A range with Sunday
+// spelled this way at both ends, such as "7-7" or "SUN-SUN", is Sunday only.
 func isSeventhDay(s string) bool {
-	return s == "7" || strings.EqualFold(s, "SUN")
+	if n, err := strconv.Atoi(s); err == nil {
+		return n == 7
+	}
+	return strings.EqualFold(s, "SUN")
 }
 
 // unixDayNames holds the day names in Unix order, Sunday at 0.
