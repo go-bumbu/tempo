@@ -1064,6 +1064,101 @@ func TestTriggerMovesAFireInASkippedHourForward(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresTheWeekdaysOfAMonthWhoseFirstMidnightIsSkipped pins that a
+// cron that names days of the week fires on the 1st where a change skips its
+// midnight east of UTC: a fire in the skipped hour comes the length of the gap
+// later. go-quartz skips the 1st, and the search that goes on from the start
+// of the month starts after the gap, where time.Date puts the skipped
+// midnight, past the fire the gap moved.
+func TestTriggerFiresTheWeekdaysOfAMonthWhoseFirstMidnightIsSkipped(t *testing.T) {
+	cairo := loadLocation(t, "Africa/Cairo")
+	damascus := loadLocation(t, "Asia/Damascus")
+	amman := loadLocation(t, "Asia/Amman")
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// Cairo skips midnight, EET to EEST, on Friday 2014-08-01.
+			// Before: 2014-08-08 00:30.
+			fireCase: fireCase{
+				name: "Friday 00:30 in Cairo, chained from the Friday before",
+				cron: "0 30 0 ? * FRI",
+				from: time.Date(2014, 7, 25, 12, 0, 0, 0, cairo),
+				want: []time.Time{time.Date(2014, 8, 1, 1, 30, 0, 0, cairo), time.Date(2014, 8, 8, 0, 30, 0, 0, cairo)},
+			},
+			loc: cairo,
+		},
+		{
+			fireCase: fireCase{
+				name: "Friday 00:30 in Cairo, from the minute before the change",
+				cron: "0 30 0 ? * FRI",
+				from: time.Date(2014, 7, 31, 23, 59, 0, 0, cairo),
+				want: []time.Time{time.Date(2014, 8, 1, 1, 30, 0, 0, cairo), time.Date(2014, 8, 8, 0, 30, 0, 0, cairo)},
+			},
+			loc: cairo,
+		},
+		{
+			// The skipped midnight comes at the change itself, the first
+			// instant of the 1st.
+			fireCase: fireCase{
+				name: "Friday midnight in Cairo",
+				cron: "0 0 0 ? * FRI",
+				from: time.Date(2014, 7, 25, 12, 0, 0, 0, cairo),
+				want: []time.Time{time.Date(2014, 8, 1, 1, 0, 0, 0, cairo), time.Date(2014, 8, 8, 0, 0, 0, 0, cairo)},
+			},
+			loc: cairo,
+		},
+		{
+			// The cron does not name the 1st, so the search goes on from the
+			// change.
+			fireCase: fireCase{
+				name: "Monday 00:30 in Cairo",
+				cron: "0 30 0 ? * MON",
+				from: time.Date(2014, 7, 28, 12, 0, 0, 0, cairo),
+				want: []time.Time{time.Date(2014, 8, 4, 0, 30, 0, 0, cairo), time.Date(2014, 8, 11, 0, 30, 0, 0, cairo)},
+			},
+			loc: cairo,
+		},
+		{
+			// Damascus skips midnight, EET to EEST, on Friday 2011-04-01.
+			// Before: Monday 2011-04-04 00:30.
+			fireCase: fireCase{
+				name: "weekdays 00:30 in Damascus",
+				cron: "0 30 0 ? * MON-FRI",
+				from: time.Date(2011, 3, 31, 23, 59, 0, 0, damascus),
+				want: []time.Time{time.Date(2011, 4, 1, 1, 30, 0, 0, damascus), time.Date(2011, 4, 4, 0, 30, 0, 0, damascus)},
+			},
+			loc: damascus,
+		},
+		{
+			// Before: Monday 2011-04-04 00:30.
+			fireCase: fireCase{
+				name: "weekdays 00:30 every third month in Damascus",
+				cron: "0 30 0 ? 1/3 MON-FRI",
+				from: time.Date(2011, 1, 31, 12, 0, 0, 0, damascus),
+				want: []time.Time{time.Date(2011, 4, 1, 1, 30, 0, 0, damascus), time.Date(2011, 4, 4, 0, 30, 0, 0, damascus)},
+			},
+			loc: damascus,
+		},
+		{
+			// Amman skips midnight, EET to EEST, on Friday 2011-04-01.
+			fireCase: fireCase{
+				name: "weekdays 00:30 in Amman",
+				cron: "0 30 0 ? * MON-FRI",
+				from: time.Date(2011, 3, 31, 23, 59, 0, 0, amman),
+				want: []time.Time{time.Date(2011, 4, 1, 1, 30, 0, 0, amman), time.Date(2011, 4, 4, 0, 30, 0, 0, amman)},
+			},
+			loc: amman,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
 // TestTriggerSearchesOnTheWallClockNearADaylightSavingChange pins that a
 // search that starts near a change goes on in wall time, as Java Quartz does,
 // even where go-quartz returns a fire and does not report expired: a fire in
