@@ -292,8 +292,8 @@ func TestTriggerFiresOnTheFifthWeekday(t *testing.T) {
 
 // TestTriggerFiresLaterOnTheWeekdayOfAWDay pins that the trigger New builds
 // keeps the fires of a W day of the month after a time on that day. go-quartz
-// skips the rest of the day to the next month, unless the weekday is the day
-// the cron names: 15W, LW.
+// skips the rest of the day to the next month, for nW unless the weekday is
+// the nth, and for LW on any day.
 func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
 	tests := []fireCase{
 		{
@@ -437,6 +437,14 @@ func TestTriggerSkipsAWDayItsZoneSkips(t *testing.T) {
 			cron: "0 30 23 31W * ?",
 			from: at(2011, 12, 31, 0, 0),
 			want: []time.Time{at(2012, 1, 31, 23, 30)},
+		},
+		{
+			// Saturday 2011-12-31: Friday the 30th, skipped. Before: Saturday
+			// 2011-12-31 01:00.
+			name: "LW in the month of the skipped day",
+			cron: "0 0 1 LW * ?",
+			from: at(2011, 12, 28, 0, 0),
+			want: []time.Time{at(2012, 1, 31, 1, 0)},
 		},
 	}
 	for _, tc := range tests {
@@ -1348,6 +1356,18 @@ func TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC(t *testing.T) {
 			loc: cairo,
 		},
 		{
+			// Cairo repeated Thursday 23:00 to 24:00, EEST then EET, on
+			// 2010-09-30, the LW day of September, after a gap on the 9th that
+			// ended a break in daylight saving. Before: 23:30 EET.
+			fireCase: fireCase{
+				name: "23:30 on LW, from before an earlier gap",
+				cron: "0 30 23 LW * ?",
+				from: time.Date(2010, 9, 1, 0, 0, 0, 0, eet),
+				want: []time.Time{time.Date(2010, 9, 30, 23, 30, 0, 0, eest), time.Date(2010, 10, 29, 23, 30, 0, 0, eet)},
+			},
+			loc: cairo,
+		},
+		{
 			// Amman repeats Friday 00:00 to 01:00, EEST then EET, on
 			// 2021-10-29, the LW day of October. go-quartz: 00:00 EET.
 			fireCase: fireCase{
@@ -1540,8 +1560,8 @@ func TestTriggerFiresAtADaylightSavingChangeLongAfterTheSearchStarts(t *testing.
 // TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight pins that the
 // trigger returns go-quartz's fires for the @-descriptors and for the L, W
 // and # days it does not correct: L, dL, d#1 to d#4, and a W day with one fire
-// on it. go-quartz gets nW right in a cron with month `*` and no year field,
-// so its fires there check the W days the trigger computes.
+// on it. go-quartz gets nW and LW right in a cron with month `*` and no year
+// field, so its fires there check the W days the trigger computes.
 func TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight(t *testing.T) {
 	for _, cron := range []string{"@monthly", "@weekly", "0 0 0 L * ?", "0 15 10 ? * 6L", "0 15 10 ? * 6#3", "0 0 12 LW * ?",
 		"0 0 12 1W * ?", "0 0 12 2W * ?", "0 0 12 15W * ?", "0 0 12 29W * ?", "0 0 12 30W * ?", "0 0 12 31W * ?"} {
