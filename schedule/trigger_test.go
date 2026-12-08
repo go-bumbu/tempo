@@ -364,8 +364,8 @@ func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
 
 // TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight pins that
 // the trigger New builds fires hour 0 of an nW day whose clocks fall back at
-// midnight once, at the 00:00 go-quartz fires for a day of month `*`: the
-// second, after the change.
+// midnight once, in its first pass, before the change, as any repeated hour
+// (see TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC).
 func TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight(t *testing.T) {
 	eest := time.FixedZone("EEST", 3*60*60) // the zone before the change
 	eet := time.FixedZone("EET", 2*60*60)   // the zone after it
@@ -378,14 +378,14 @@ func TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight(t *testing.
 			name: "hour 0 in Amman",
 			cron: "0 0 0 29W 10 ?",
 			from: time.Date(2021, 10, 1, 0, 0, 0, 0, eest),
-			want: []time.Time{time.Date(2021, 10, 29, 0, 0, 0, 0, eet), time.Date(2022, 10, 28, 0, 0, 0, 0, eest)},
+			want: []time.Time{time.Date(2021, 10, 29, 0, 0, 0, 0, eest), time.Date(2022, 10, 28, 0, 0, 0, 0, eest)},
 		}, "Asia/Amman"},
 		{fireCase{
 			name: "hours 0 and 12 in Amman",
 			cron: "0 0 0,12 29W 10 ?",
 			from: time.Date(2021, 10, 1, 0, 0, 0, 0, eest),
 			want: []time.Time{
-				time.Date(2021, 10, 29, 0, 0, 0, 0, eet), time.Date(2021, 10, 29, 12, 0, 0, 0, eet),
+				time.Date(2021, 10, 29, 0, 0, 0, 0, eest), time.Date(2021, 10, 29, 12, 0, 0, 0, eet),
 				time.Date(2022, 10, 28, 0, 0, 0, 0, eest),
 			},
 		}, "Asia/Amman"},
@@ -395,7 +395,7 @@ func TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight(t *testing.
 			cron: "0 0 0,12 23W 10 ?",
 			from: time.Date(2015, 10, 1, 0, 0, 0, 0, eest),
 			want: []time.Time{
-				time.Date(2015, 10, 23, 0, 0, 0, 0, eet), time.Date(2015, 10, 23, 12, 0, 0, 0, eet),
+				time.Date(2015, 10, 23, 0, 0, 0, 0, eest), time.Date(2015, 10, 23, 12, 0, 0, 0, eet),
 				time.Date(2016, 10, 24, 0, 0, 0, 0, eest),
 			},
 		}, "Asia/Gaza"},
@@ -970,6 +970,122 @@ func TestTriggerSearchesOnTheWallClockNearADaylightSavingChange(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkFires(t, builtTrigger(t, tc.cron, newYork), tc)
+		})
+	}
+}
+
+// TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC pins that a repeated
+// hour fires once, in its first pass, east of UTC as west of it, as java.time
+// keeps the earlier offset: the wall clock never goes back. East of UTC,
+// go-quartz puts a wall time of the repeated hour in its second pass, so it
+// fires there and skips the first pass. A search that starts in the second
+// pass fires in that pass. nW and LW days follow the same rule.
+func TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC(t *testing.T) {
+	berlin := loadLocation(t, "Europe/Berlin")
+	cairo := loadLocation(t, "Africa/Cairo")
+	amman := loadLocation(t, "Asia/Amman")
+	cest := time.FixedZone("CEST", 2*3600)
+	cet := time.FixedZone("CET", 3600)
+	eest := time.FixedZone("EEST", 3*3600)
+	eet := time.FixedZone("EET", 2*3600)
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// Berlin repeats 02:00 to 03:00, CEST then CET, on 2026-10-25.
+			// go-quartz: 02:00 CET.
+			fireCase: fireCase{
+				name: "every 5 minutes from before the hour",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 10, 25, 1, 55, 0, 0, cest),
+				want: []time.Time{time.Date(2026, 10, 25, 2, 0, 0, 0, cest), time.Date(2026, 10, 25, 2, 5, 0, 0, cest)},
+			},
+			loc: berlin,
+		},
+		{
+			fireCase: fireCase{
+				name: "every 5 minutes from the end of the first pass",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 10, 25, 2, 55, 0, 0, cest),
+				want: []time.Time{time.Date(2026, 10, 25, 3, 0, 0, 0, cet)},
+			},
+			loc: berlin,
+		},
+		{
+			fireCase: fireCase{
+				name: "every 5 minutes from the second pass",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 10, 25, 2, 10, 0, 0, cet),
+				want: []time.Time{time.Date(2026, 10, 25, 2, 15, 0, 0, cet)},
+			},
+			loc: berlin,
+		},
+		{
+			// go-quartz: 02:30 CET.
+			fireCase: fireCase{
+				name: "02:30",
+				cron: "0 30 2 * * ?",
+				from: time.Date(2026, 10, 24, 12, 0, 0, 0, cest),
+				want: []time.Time{time.Date(2026, 10, 25, 2, 30, 0, 0, cest), time.Date(2026, 10, 26, 2, 30, 0, 0, cet)},
+			},
+			loc: berlin,
+		},
+		{
+			// Cairo repeats Thursday 23:00 to 24:00, EEST then EET, on
+			// 2024-10-31. go-quartz: 23:30 EET.
+			fireCase: fireCase{
+				name: "23:30 on the 31st",
+				cron: "0 30 23 31 10 ?",
+				from: time.Date(2024, 10, 1, 0, 0, 0, 0, eest),
+				want: []time.Time{time.Date(2024, 10, 31, 23, 30, 0, 0, eest)},
+			},
+			loc: cairo,
+		},
+		{
+			fireCase: fireCase{
+				name: "23:30 on 31W",
+				cron: "0 30 23 31W 10 ?",
+				from: time.Date(2024, 10, 1, 0, 0, 0, 0, eest),
+				want: []time.Time{time.Date(2024, 10, 31, 23, 30, 0, 0, eest)},
+			},
+			loc: cairo,
+		},
+		{
+			// Amman repeats Friday 00:00 to 01:00, EEST then EET, on
+			// 2021-10-29, the LW day of October. go-quartz: 00:00 EET.
+			fireCase: fireCase{
+				name: "midnight on LW",
+				cron: "0 0 0 LW 10 ?",
+				from: time.Date(2021, 10, 1, 0, 0, 0, 0, eest),
+				want: []time.Time{time.Date(2021, 10, 29, 0, 0, 0, 0, eest)},
+			},
+			loc: amman,
+		},
+		{
+			// go-quartz finds no fire later on an LW day that is not the
+			// last day of the month. The cron with day of month `*`: 00:15 EET.
+			fireCase: fireCase{
+				name: "every 5 minutes of hour 0 on LW from the first pass",
+				cron: "0 */5 0 LW 10 ?",
+				from: time.Date(2021, 10, 29, 0, 10, 0, 0, eest),
+				want: []time.Time{time.Date(2021, 10, 29, 0, 15, 0, 0, eest)},
+			},
+			loc: amman,
+		},
+		{
+			fireCase: fireCase{
+				name: "every 5 minutes of hour 0 on LW from the second pass",
+				cron: "0 */5 0 LW 10 ?",
+				from: time.Date(2021, 10, 29, 0, 10, 0, 0, eet),
+				want: []time.Time{time.Date(2021, 10, 29, 0, 15, 0, 0, eet)},
+			},
+			loc: amman,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
 		})
 	}
 }

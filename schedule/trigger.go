@@ -74,7 +74,7 @@ type cronTrigger struct {
 	// everyDay is set for a cron whose day-of-month field uses W: go-quartz's
 	// CronTrigger for the cron quartz is built from, with day of month `*`,
 	// which supplies the fires of a W day (see nextOnWDay and laterOnWDay).
-	everyDay    quartz.Trigger
+	everyDay    goQuartzCron
 	description string // go-quartz's description of the cron as written
 }
 
@@ -153,7 +153,7 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 	if strings.Contains(tokens[3], "W") {
 		daily := slices.Clone(tokens)
 		daily[3] = "*"
-		if t.everyDay, err = quartz.NewCronTriggerWithLoc(strings.Join(daily, " "), loc); err != nil {
+		if t.everyDay, err = newGoQuartzCron(strings.Join(daily, " "), loc); err != nil {
 			return nil, err
 		}
 		// go-quartz took the field, so it is LW, or nW with n from 1 to 31.
@@ -262,15 +262,19 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // later or reporting expired: in New York, `0 0 2 * * ?` from 01:30 EST on
 // 2026-03-08 asks for 02:00, which time.Date makes 01:00 EST, and fires on the
 // 9th; `*/5` from 01:00 EST on 2026-11-01 asks for 01:05, which it makes
-// 01:05 EDT, and reports expired.
+// 01:05 EDT, and reports expired. East of UTC, time.Date puts a repeated wall
+// time in its second pass, so go-quartz skips the first: in Berlin, `*/5`
+// from 01:55 CEST on 2026-10-25 fires at 02:00 CET.
 //
 // In the fixed offset of from, wall time goes on as in Java Quartz and
 // java.time. A wall time that a change skips comes the length of the gap
 // later, on whatever date that is: `0 0 2` fires at 03:00 EDT, and in Nuuk,
 // which skips Saturday 23:00 to Sunday 00:00, a fire on Saturday 23:30 comes
 // on Sunday. A cron with several fires in the gap keeps only the first, as the
-// search after it goes on from the wall time it moved to. A search from the
-// second pass of a repeated wall time fires in that pass. The fixed offset
+// search after it goes on from the wall time it moved to. A repeated wall time
+// fires once, in its first pass, as the wall clock never goes back: the search
+// after the first pass goes on from its end. A search from the second pass
+// fires in that pass. The fixed offset
 // gives the right instant for every wall time before the next change and for
 // the wall times it skips, before limit (see fixedOffsetLimit); for a later
 // fire, quartzNext takes go-quartz's in loc, which time.Date gets right. A
@@ -311,9 +315,10 @@ func fixedOffsetNext(expr string, at time.Time, limit int64) (time.Time, bool) {
 //
 // It must when at is in the second pass of a repeated wall time (see
 // inRepeat), and when go-quartz reports expired, returns a fire at or before
-// at, or returns a fire that is not before the delta before a change that
-// skips delta: one that time.Date may have put in that delta, or that comes
-// after a fire go-quartz skipped there. Elsewhere go-quartz's fire is right.
+// at, or returns a fire that is not before the delta before the next change,
+// which skips or repeats delta: one that time.Date may have put in the wrong
+// pass of the wall time, or that comes after a fire go-quartz skipped there.
+// Elsewhere go-quartz's fire is right.
 func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
 	_, end := at.ZoneBounds()
 	limit, delta := int64(math.MaxInt64), time.Duration(0)
@@ -326,7 +331,7 @@ func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
 	if _, _, ok := inRepeat(at); ok || err != nil || next <= at.UnixNano() {
 		return limit, true
 	}
-	return limit, delta > 0 && next >= end.Add(-delta).UnixNano()
+	return limit, delta != 0 && next >= end.Add(-delta.Abs()).UnixNano()
 }
 
 // inRepeat returns the last daylight saving change at or before at, in at's
@@ -362,9 +367,10 @@ func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bo
 }
 
 // nextOnWDay returns the first fire after from for a cron whose day-of-month
-// field is nW: the first fire of the cron with day of month `*` (everyDay)
-// after from on a W day (see nearestWeekday) of a month and year the cron
-// names. go-quartz gets the W day wrong: when it enters a month from one the
+// field is nW: the first fire of the cron with day of month `*` (everyDay, in
+// wall time near a daylight saving change, see quartzNext) after from on a W
+// day (see nearestWeekday) of a month and year the cron names. go-quartz gets
+// the W day wrong: when it enters a month from one the
 // cron does not name and the W day of that month is the 1st, it skips the
 // month, and on a W day that is not the nth, as Friday the 14th for 15W, it
 // skips the rest of the day. It returns quartz.ErrTriggerExpired when no W day
@@ -381,14 +387,14 @@ func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
 		// later, and steps over the fires before the W day. It does not start
 		// at the instant before the W day's midnight: where clocks fall back
 		// then, time.Date gives the second midnight, and the instant before it
-		// is in the first pass of hour 0, after which go-quartz finds hour 0
-		// on the next day.
+		// is at the end of the first pass of hour 0, after the fires of hour 0
+		// in that pass.
 		for start := max(wDay.AddDate(0, 0, -1).UnixNano(), from); ; {
-			next, err := t.everyDay.NextFireTime(start)
+			at, err := t.quartzNext(t.everyDay, start)
+			next := at.UnixNano()
 			if err != nil || next <= start {
 				break
 			}
-			at := time.Unix(0, next).In(t.loc)
 			if sameDate(at, wDay) {
 				return next, nil
 			}
@@ -436,7 +442,7 @@ func nearestWeekday(year int, month time.Month, n int) int {
 // with day of month `*` then gives the fire after from on it. A cron whose
 // day-of-month field is nW does not get here (see nextOnWDay).
 func (t *cronTrigger) laterOnWDay(from, next int64, err error) (int64, bool) {
-	if t.everyDay == nil {
+	if t.everyDay.Trigger == nil {
 		return 0, false
 	}
 	day := time.Unix(0, from).In(t.loc)
@@ -448,11 +454,11 @@ func (t *cronTrigger) laterOnWDay(from, next int64, err error) (int64, bool) {
 	if err != nil || !sameDate(time.Unix(0, wDay).In(t.loc), day) {
 		return 0, false
 	}
-	later, err := t.everyDay.NextFireTime(from)
-	if err != nil || later <= from || !sameDate(time.Unix(0, later).In(t.loc), day) {
+	later, err := t.quartzNext(t.everyDay, from)
+	if err != nil || later.UnixNano() <= from || !sameDate(later, day) {
 		return 0, false
 	}
-	return later, true
+	return later.UnixNano(), true
 }
 
 // sameDate reports whether a and b, in one location, fall on the same date.
