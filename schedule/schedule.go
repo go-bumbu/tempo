@@ -69,10 +69,10 @@ type Schedule struct {
 // true, since Reload does not write, while List and Get report no next fire time
 // because no job is registered. Usually the cron no longer parses (ValidateCron
 // fails; fix the cron and re-save the schedule) or it never fires again (its
-// dates have all passed, which is also what happens after a cron's last fire;
-// give it a new cron or disable it). Any other registration failure is logged
-// as "skipping schedule" with the error. Before Start, every schedule has a nil
-// NextFireAt.
+// dates have all passed; give it a new cron or disable it). Any other
+// registration failure is logged as a plain "skipping schedule" with the error.
+// A running schedule also drops its job after its cron's last fire, and that
+// logs nothing. Before Start, every schedule has a nil NextFireAt.
 type ScheduleInfo struct {
 	Schedule
 	// NextFireAt is read from the live trigger. It is nil — and omitted from the

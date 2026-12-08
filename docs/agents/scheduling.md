@@ -57,8 +57,8 @@ cadences with different params. `List` and `Get` return `ScheduleInfo`, which
 adds `NextFireAt` (nil when disabled or not registered). After `Start`, an
 enabled schedule with a nil `NextFireAt` is not running: usually its cron no
 longer parses (`ValidateCron` fails; fix it and save it again) or it never
-fires again (see Limits). Any other registration failure is logged as
-`skipping schedule` with the error.
+fires again (see Limits). Any other registration failure is logged as a
+plain `skipping schedule` with the error.
 
 ## Operations
 
