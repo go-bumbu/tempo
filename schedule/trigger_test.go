@@ -3,9 +3,11 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // Europe/Zurich, wherever the tests run
 
 	"github.com/reugn/go-quartz/quartz"
 )
@@ -104,6 +106,170 @@ func TestTriggerReportsExpiredInsteadOfGoingBackInTime(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
+// TestTriggerFiresOnTheCronsDates pins that the trigger New builds fires on
+// the cron's own dates. From a time that is not one of them, go-quartz rolls
+// a day the month lacks into the next month: its first fire is wrong.
+func TestTriggerFiresOnTheCronsDates(t *testing.T) {
+	tests := []fireCase{
+		{
+			// go-quartz: 2027-03-01, which is not 29 February.
+			name: "29 February",
+			cron: "0 0 0 29 2 ?",
+			from: utc(2026, 12, 7, 0, 0),
+			want: []time.Time{utc(2028, 2, 29, 0, 0), utc(2032, 2, 29, 0, 0)},
+		},
+		{
+			// go-quartz: 2027-03-03.
+			name: "31st from February",
+			cron: "0 0 0 31 * ?",
+			from: utc(2027, 2, 10, 0, 0),
+			want: []time.Time{utc(2027, 3, 31, 0, 0), utc(2027, 5, 31, 0, 0)},
+		},
+		{
+			// go-quartz: 2028-03-02.
+			name: "31st from February in a leap year",
+			cron: "0 0 0 31 * ?",
+			from: utc(2028, 2, 10, 0, 0),
+			want: []time.Time{utc(2028, 3, 31, 0, 0), utc(2028, 5, 31, 0, 0)},
+		},
+		{
+			// Already right in go-quartz: it starts on one of the cron's dates.
+			name: "31st from a 31st",
+			cron: "0 0 0 31 * ?",
+			from: utc(2027, 1, 31, 0, 0),
+			want: []time.Time{utc(2027, 3, 31, 0, 0), utc(2027, 5, 31, 0, 0)},
+		},
+		{
+			// go-quartz: 2027-07-01.
+			name: "31st from later on a 31st",
+			cron: "0 0 0 31 * ?",
+			from: utc(2027, 5, 31, 12, 0),
+			want: []time.Time{utc(2027, 7, 31, 0, 0)},
+		},
+		{
+			// go-quartz: 2027-05-01.
+			name: "31st of April or May",
+			cron: "0 0 0 31 4,5 ?",
+			from: utc(2026, 12, 7, 12, 0),
+			want: []time.Time{utc(2027, 5, 31, 0, 0)},
+		},
+		{
+			// go-quartz: 2027-03-03. Searching on from there would skip 1 March.
+			name: "1st or 31st",
+			cron: "0 0 0 1,31 * ?",
+			from: utc(2027, 2, 10, 0, 0),
+			want: []time.Time{utc(2027, 3, 1, 0, 0), utc(2027, 3, 31, 0, 0)},
+		},
+		{
+			name: "1st or 31st at noon",
+			cron: "0 0 12 1,31 * ?",
+			from: utc(2027, 2, 10, 0, 0),
+			want: []time.Time{utc(2027, 3, 1, 12, 0), utc(2027, 3, 31, 12, 0)},
+		},
+		{
+			name: "2nd or 31st",
+			cron: "0 0 0 2,31 * ?",
+			from: utc(2027, 2, 10, 0, 0),
+			want: []time.Time{utc(2027, 3, 2, 0, 0), utc(2027, 3, 31, 0, 0)},
+		},
+		{
+			// 2100 is not a leap year.
+			name: "29 February across 2100",
+			cron: "0 0 0 29 2 ?",
+			from: utc(2096, 3, 1, 0, 0),
+			want: []time.Time{utc(2104, 2, 29, 0, 0)},
+		},
+		{
+			name: "31st of months that mostly lack it",
+			cron: "0 0 0 31 2,4,6,9,11,12 ?",
+			from: utc(2027, 1, 1, 0, 0),
+			want: []time.Time{utc(2027, 12, 31, 0, 0)},
+		},
+		{
+			// Each year before 2116 is a wrong fire to search past.
+			name:    "29 February in a run of years with one leap year",
+			cron:    "0 0 0 29 2 ? 2101,2102,2103,2105,2106,2107,2109,2110,2111,2113,2114,2115,2116",
+			from:    utc(2026, 12, 7, 0, 0),
+			want:    []time.Time{utc(2116, 2, 29, 0, 0)},
+			expired: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
+// triggerFunc is a quartz.Trigger that returns the fires of a func.
+type triggerFunc func(prev int64) (int64, error)
+
+func (f triggerFunc) NextFireTime(prev int64) (int64, error) { return f(prev) }
+func (f triggerFunc) Description() string                    { return "triggerFunc" }
+
+// TestTriggerSearchesOnFromAWrongFireInTheSameMonth pins that the search moves
+// forward when go-quartz returns a wrong date in the month it searched from,
+// whose first instant the search must not go back to. go-quartz does this
+// where daylight saving skips midnight: `0 0 0 1,31 * ?` in America/Asuncion
+// from 2023-09-28 fires on 30 September at 23:00.
+func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
+	tr, err := newCronTrigger("0 0 0 31 * ?", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	from, wrong, right := utc(2027, 3, 10, 0, 0), utc(2027, 3, 15, 0, 0), utc(2027, 3, 31, 0, 0)
+	tr.quartz = triggerFunc(func(prev int64) (int64, error) {
+		switch prev {
+		case from.UnixNano():
+			return wrong.UnixNano(), nil
+		case wrong.UnixNano():
+			return right.UnixNano(), nil
+		}
+		return 0, fmt.Errorf("unexpected search from %v", time.Unix(0, prev).UTC())
+	})
+	checkFires(t, tr, fireCase{from: from, want: []time.Time{right}})
+}
+
+// TestTriggerKeepsTheHourDaylightSavingMoves pins that the trigger checks a
+// fire's date only: 02:30 does not exist in Zurich on the spring-forward day,
+// and go-quartz fires at 03:30 instead, as it should.
+func TestTriggerKeepsTheHourDaylightSavingMoves(t *testing.T) {
+	zurich, err := time.LoadLocation("Europe/Zurich")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	at := func(d, h int) time.Time { return time.Date(2027, 3, d, h, 30, 0, 0, zurich) }
+	checkFires(t, builtTrigger(t, "0 30 2 * * ?", zurich), fireCase{
+		from: at(27, 12),
+		want: []time.Time{at(28, 3), at(29, 2)},
+	})
+}
+
+// TestTriggerTrustsGoQuartzForLWAndHash pins that the trigger leaves the
+// fires of the forms it does not check, L, W and # and the @-descriptors, as
+// go-quartz computes them.
+func TestTriggerTrustsGoQuartzForLWAndHash(t *testing.T) {
+	for _, cron := range []string{"@monthly", "@weekly", "0 0 0 L * ?", "0 15 10 ? * 6L", "0 15 10 ? * 6#3", "0 0 12 LW * ?"} {
+		t.Run(cron, func(t *testing.T) {
+			raw, err := quartz.NewCronTriggerWithLoc(cron, time.UTC)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			tc := fireCase{from: utc(2026, 12, 7, 12, 0)}
+			prev := tc.from.UnixNano()
+			for range 6 {
+				next, err := raw.NextFireTime(prev)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				tc.want = append(tc.want, time.Unix(0, next).UTC())
+				prev = next
+			}
+			checkFires(t, builtTrigger(t, cron, time.UTC), tc)
 		})
 	}
 }

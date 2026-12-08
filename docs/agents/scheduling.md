@@ -182,6 +182,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `0 0 0 29 2 ? 2029-2031` are refused, `0 0 0 29 2 ?` and
   `0 0 0 29 2 ? 2028` are accepted. A day-of-month field of `*`, `?` or one
   using `L` or `W` is not checked, since it comes every month.
+- A schedule fires on its cron's dates only. go-quartz computes the first fire
+  after a registration (`Create`, `Update`, `SetEnabled`, `Start`, `Reload`)
+  from now, and from a time that is not one of the cron's dates it rolls a day
+  the month lacks into the next month: alone, it would fire `0 0 0 31 * ?`
+  registered on 2027-02-10 on 2027-03-03, and `0 0 0 29 2 ?` registered in
+  December 2026 on 2027-03-01. The scheduler checks the date of every fire
+  go-quartz computes against the cron's year, month, day-of-month and
+  day-of-week fields, in `Cfg.Location`, and searches on when the cron does
+  not name it, so these fire on 2027-03-31 and 2028-02-29. The time of day is
+  go-quartz's, which moves a fire out of an hour that daylight saving skips:
+  `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
   the same way before it registers it, so `Start`, `Reload` and `SetEnabled`
@@ -229,6 +240,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   after `schedule.MaxCronYear`, 2261, or at or before the fire it follows, the
   cron has expired. Every schedule, a `*` year included, stops after its last
   fire in 2261, and an open year step such as `2027/300` stops after 2027.
+- **Daylight saving at midnight.** In a zone whose clocks skip midnight, such
+  as America/Santiago, or America/Asuncion until 2024, go-quartz gets the fires
+  at that midnight wrong, and the scheduler corrects only their dates.
+  Instead of the skipped midnight, `0 0 0 * * ?` fires at 23:00 the evening
+  before, and at Asuncion's change of 2023-10-01 go-quartz reported it
+  expired, so it stopped. A fire whose date the cron does not name is
+  dropped: `0 0 0 1 * ?` skips a 1st whose midnight does not exist. In such a
+  zone, schedule at 01:00 or later.
+- **`L`, `W` and `#` are go-quartz's.** A day field using them (`L`, `L-2`,
+  `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
+  are go-quartz's as computed; a go-quartz bug in them is not caught.
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
   so `List` and `Get` called before it return a nil `NextFireAt` for every
   schedule, enabled or not.

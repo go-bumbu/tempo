@@ -1,21 +1,52 @@
 package schedule
 
 import (
+	"strings"
 	"time"
 
 	"github.com/reugn/go-quartz/quartz"
 )
 
 // cronTrigger is the trigger the Scheduler registers for a cron: go-quartz's
-// CronTrigger, with the fire times it gets wrong caught. go-quartz keeps fire
-// times as int64 Unix nanoseconds, so one after 2262-04-11 wraps to a time in
-// the past (see MaxCronYear); cronTrigger reports such a cron as expired.
+// CronTrigger, with the fire times it gets wrong caught.
+//
+// From a time that is not one of the cron's dates, go-quartz rolls a day the
+// month lacks into the next month: `0 0 0 31 * ?` from 10 February fires on
+// 3 March. cronTrigger checks the date of every fire go-quartz returns and
+// searches on when the cron does not name it. go-quartz computes a fire from
+// now on every registration, misfire and resume, so the wrong fire would come
+// after each of them.
+//
+// go-quartz keeps fire times as int64 Unix nanoseconds, so one after
+// 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
+// reports such a cron as expired.
 type cronTrigger struct {
-	quartz *quartz.CronTrigger
+	quartz quartz.Trigger // go-quartz's CronTrigger for the cron, in loc
 	loc    *time.Location
+	// fields holds the values each field of the cron names, second to year,
+	// in Quartz numbering (day of the week 1 is Sunday). A nil set takes every
+	// value: `*` and `?`, a year field the cron does not have, and a field
+	// using L, W or #, which go-quartz gets right and cronTrigger does not
+	// check.
+	fields [7]valueSet
 }
 
 var _ quartz.Trigger = (*cronTrigger)(nil)
+
+// valueSet is the set of values a cron field names; nil takes every value.
+type valueSet map[int]bool
+
+func (s valueSet) has(v int) bool { return s == nil || s[v] }
+
+// cronDescriptors are go-quartz's @-descriptors, as the cron each stands for.
+// go-quartz does not export its own copy.
+var cronDescriptors = map[string]string{
+	"@yearly":  "0 0 0 1 1 *",
+	"@monthly": "0 0 0 1 * *",
+	"@weekly":  "0 0 0 * * 1",
+	"@daily":   "0 0 0 * * *",
+	"@hourly":  "0 0 * * * *",
+}
 
 // newCronTrigger builds the trigger for expr, a cron in the Quartz form, whose
 // fire times are in loc.
@@ -24,22 +55,87 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cronTrigger{quartz: q, loc: loc}, nil
+	t := &cronTrigger{quartz: q, loc: loc}
+	// go-quartz parsed expr, so it has 6 or 7 fields, split as go-quartz
+	// splits them, or is an @-descriptor.
+	tokens := strings.Fields(expr)
+	if cron, ok := cronDescriptors[strings.Join(tokens, " ")]; ok {
+		tokens = strings.Fields(cron)
+	}
+	for i, token := range tokens {
+		c := cronFields[i]
+		if token == "*" || token == "?" || strings.ContainsAny(token, c.skip) {
+			continue
+		}
+		// A field out of its range stays unchecked: checkCron refuses it
+		// before the Scheduler builds a trigger.
+		if values, ok := cronValues(token, c.lo, c.hi, c.names); ok {
+			t.fields[i] = make(valueSet, len(values))
+			for _, v := range values {
+				t.fields[i][v] = true
+			}
+		}
+	}
+	return t, nil
 }
 
-// NextFireTime returns the first fire after prev, in Unix nanoseconds. It
-// returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no fire
-// left, when go-quartz returns a time at or before prev, which is a fire time
-// that wrapped, or one in a year after MaxCronYear, past which fire times wrap.
+// NextFireTime returns the first fire after prev, in Unix nanoseconds.
+//
+// It asks go-quartz, and returns its fire when the cron names that date: its
+// year, month, day of the month and day of the week in the trigger's
+// location. The time of day is go-quartz's, which moves a fire out of an hour
+// that daylight saving skips. When the cron does not name the date, go-quartz
+// rolled a day the month lacks into this month, and skipped what came before
+// in it, such as the 1st of `1,31`. So the search goes on from the first
+// instant of that month, which fires itself when the cron names it, or from
+// the wrong fire when that instant is not after the time searched from.
+//
+// It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
+// fire left, when go-quartz returns a time at or before the one it searched
+// from, which is a fire time that wrapped, or one in a year after MaxCronYear,
+// past which fire times wrap. Every search starts later than the one before,
+// so the year limit ends the search.
 func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
-	next, err := t.quartz.NextFireTime(prev)
-	if err != nil {
-		return 0, err
+	from := prev
+	for {
+		next, err := t.quartz.NextFireTime(from)
+		if err != nil {
+			return 0, err
+		}
+		at := time.Unix(0, next).In(t.loc)
+		if next <= from || at.Year() > MaxCronYear {
+			return 0, quartz.ErrTriggerExpired
+		}
+		if t.onDate(at) {
+			return next, nil
+		}
+		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
+		switch {
+		case first.UnixNano() <= from:
+			from = next
+		case t.firesAt(first):
+			return first.UnixNano(), nil
+		default:
+			from = first.UnixNano()
+		}
 	}
-	if next <= prev || time.Unix(0, next).In(t.loc).Year() > MaxCronYear {
-		return 0, quartz.ErrTriggerExpired
-	}
-	return next, nil
+}
+
+// onDate reports whether the cron names the date of at: its year, month, day
+// of the month and day of the week.
+func (t *cronTrigger) onDate(at time.Time) bool {
+	return t.fields[6].has(at.Year()) && t.fields[4].has(int(at.Month())) &&
+		t.fields[3].has(at.Day()) && t.fields[5].has(int(at.Weekday())+1)
+}
+
+// firesAt reports whether the cron names at, a time on a whole second: its
+// date, hour, minute and second. It holds for a day field using L, W or #,
+// which onDate takes on any day: go-quartz needs the other day field to be
+// `*` or `?`, so onDate refuses a fire of such a cron only for its month or
+// year, which the first instant of that month shares.
+func (t *cronTrigger) firesAt(at time.Time) bool {
+	return t.onDate(at) && t.fields[2].has(at.Hour()) &&
+		t.fields[1].has(at.Minute()) && t.fields[0].has(at.Second())
 }
 
 // Description returns go-quartz's description of the cron trigger.
