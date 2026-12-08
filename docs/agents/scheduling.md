@@ -224,7 +224,7 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   2026-08-14, then on 2026-09-15. The scheduler takes the fires of a W day
   after a time on it from the cron with day of month `*`, so this cron also
   fires at 17:00 on the 14th (see Limits for a `2W` case it misses). With an
-  hour field of `*`, go-quartz counts hours up to 59, so after 23:00 on an
+  hour field of `*` or `?`, go-quartz counts hours up to 59, so after 23:00 on an
   `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
   checked: alone, it would fire `0 0 * L * ?` on 2026-10-01 after 23:00 on
   2026-09-30. The scheduler asks go-quartz for hours `0-23` instead, so this
@@ -291,10 +291,15 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   2026-09-06). Instead of the skipped midnight, `0 0 0 * * ?` fires at 23:00
   the evening before, a second fire on that date after the one at its own
   midnight: on 2025-09-06 at 00:00 and 23:00, and none on the 7th. A fire whose
-  date the cron does not name is dropped: `0 0 0 ? * SUN` in Santiago skips the
-  Sunday of the change every September, since its 23:00 fire falls on the
-  Saturday, and `0 0 0 1 * ?` skipped Asuncion's 2023-10-01 the same way. Some
-  crons with a fire in hour 0 expire at such a change, in go-quartz too: a
+  date the cron does not name is dropped, unless its day field uses `L`, `W`
+  or `#`: `0 0 0 ? * SUN` in Santiago skips the Sunday of the change every
+  September, since its 23:00 fire falls on the Saturday, and `0 0 0 1 * ?`
+  skipped Asuncion's 2023-10-01 the same way. The scheduler does not check the
+  day of a day field using `L`, `W` or `#` (see "The days of `L`, `W` and `#`
+  are go-quartz's"), so it keeps such a fire on the wrong date: in Santiago,
+  `0 0 0 ? * 1#1` and `0 0 * ? * 1#1` fire on Saturday 2025-09-06 at 23:00,
+  a date they do not name, and `0 0 0 ? * 1#1` has no fire on Sunday the 7th.
+  Some crons with a fire in hour 0 expire at such a change, in go-quartz too: a
   running schedule stops after its last fire before the change and stays
   `Enabled` with a nil `NextFireAt` (see "An expired schedule stays enabled").
   A restart or `Reload` after the change registers it again, and it fires as
@@ -314,11 +319,12 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
 - **The days of `L`, `W` and `#` are go-quartz's.** For a day field using
   them (`L`, `L-2`, `15W`, `LW`, `6L`, `6#3`), the scheduler checks only the
   month and year of a fire, not its day, so a go-quartz bug in those days is
-  not caught. It corrects the three it knows (see Cron expressions): it asks
-  go-quartz for every d of `d#5` and keeps those from the 29th on, it takes
-  the fires of a W day after a time on it from the cron with day of month
-  `*`, and it asks for an hour field of `*` as `0-23`. One `2W` case stays
-  wrong (next entry).
+  not caught, nor is a fire that daylight saving moves off its date (see
+  "Daylight saving at midnight"). It corrects the three it knows (see Cron
+  expressions): it asks go-quartz for every d of `d#5` and keeps those from
+  the 29th on, it takes the fires of a W day after a time on it from the cron
+  with day of month `*`, and it asks for an hour field of `*` or `?` as
+  `0-23`. One `2W` case stays wrong (next entry).
 - **`2W` can skip a month.** When go-quartz reaches a month the cron names
   from a month or year it does not name, and `2W` in that month is Friday the
   1st (the 2nd is a Saturday), it skips the month. When the month it reaches
@@ -326,8 +332,14 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `0 0 17 2W 5 ?` fires on 2027-05-03 after 2026-04-20, skipping Friday
   2026-05-01, and `0 0 17 2W 2 ?` fires on 2032-02-02 after 2030-07-01,
   skipping Monday 2031-02-03, since 2 February 2030 is a Saturday. The
-  scheduler would have to compute the weekday itself to catch this. A `2W`
-  cron with month field `*` is not affected, nor is any other W day.
+  scheduler would have to compute the weekday itself to catch this. With month
+  field `*`, a `2W` cron is affected through its year field: from a year the
+  field does not name, it skips 1 January of the next year it names when that
+  day is a Friday. `0 0 17 2W * ? 2044` fires on 2044-02-02 after 2029-08-18,
+  skipping Friday 2044-01-01, and `0 0 17 2W * ? 2027,2030` fires on
+  2027-02-02 after 2026-03-10, skipping Friday 2027-01-01. With month field
+  `*` and no year field, or year `*`, a `2W` cron is not affected, nor is any
+  other W day.
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
   so `List` and `Get` called before it return a nil `NextFireAt` for every
   schedule, enabled or not.
