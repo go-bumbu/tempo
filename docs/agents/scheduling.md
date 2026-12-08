@@ -31,8 +31,9 @@ shutdown stop the scheduler before the runner.
 - `Start` loads the store and starts firing. It fails when the store cannot be
   read, and a failed `Start` can be retried. An enabled schedule that cannot
   be registered is skipped with a warning that says why: `skipping schedule:
-  cron no longer parses` or `skipping schedule: cron never fires again`.
-  Calling `Start` again after it succeeded does nothing.
+  cron no longer parses` or `skipping schedule: cron never fires again`. Any
+  other registration failure is logged as a plain `skipping schedule` with the
+  error. Calling `Start` again after it succeeded does nothing.
 - `ShutDown(ctx)` stops firing and waits for in-flight fires. It returns
   `schedule.ErrUnsafeStop` when ctx ends first. `Wait()` blocks until it has
   finished.
@@ -54,9 +55,10 @@ type Schedule struct {
 Several schedules may share a `TaskName`, which gives one task several
 cadences with different params. `List` and `Get` return `ScheduleInfo`, which
 adds `NextFireAt` (nil when disabled or not registered). After `Start`, an
-enabled schedule with a nil `NextFireAt` is not running: either its cron no
+enabled schedule with a nil `NextFireAt` is not running: usually its cron no
 longer parses (`ValidateCron` fails; fix it and save it again) or it never
-fires again (see Limits).
+fires again (see Limits). Any other registration failure is logged as
+`skipping schedule` with the error.
 
 ## Operations
 

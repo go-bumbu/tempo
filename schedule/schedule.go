@@ -67,10 +67,11 @@ type Schedule struct {
 // After Start, an Enabled schedule with a nil NextFireAt is not running. That is
 // the only signal for a row Reload warn-skipped: the store still says Enabled:
 // true, since Reload does not write, while List and Get report no next fire time
-// because no job is registered. Either the cron no longer parses (ValidateCron
+// because no job is registered. Usually the cron no longer parses (ValidateCron
 // fails; fix the cron and re-save the schedule) or it never fires again (its
 // dates have all passed, which is also what happens after a cron's last fire;
-// give it a new cron or disable it). Before Start, every schedule has a nil
+// give it a new cron or disable it). Any other registration failure is logged
+// as "skipping schedule" with the error. Before Start, every schedule has a nil
 // NextFireAt.
 type ScheduleInfo struct {
 	Schedule

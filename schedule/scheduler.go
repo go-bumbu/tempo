@@ -112,9 +112,11 @@ func New(cfg Cfg) (*Scheduler, error) {
 // Start returns an error when the store cannot be read: a scheduler silently
 // running with no schedules is worse than one that refuses to boot. A failed
 // Start leaves the Scheduler stopped rather than half-up, so a retry genuinely
-// retries. Individual rows that cannot be registered, because their cron no
-// longer parses or never fires again, are skipped with a warning that says
-// which. Calling Start again after it has succeeded is a no-op.
+// retries. Individual rows that cannot be registered are skipped with a
+// warning, as Reload describes: "skipping schedule: cron no longer parses",
+// "skipping schedule: cron never fires again", or a plain "skipping schedule"
+// with the error for any other registration failure. Calling Start again after
+// it has succeeded is a no-op.
 func (s *Scheduler) Start(ctx context.Context) error {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil
@@ -160,10 +162,12 @@ func (s *Scheduler) Wait() {
 // Reload rebuilds the running jobs from the store. Use it after something other
 // than this Scheduler wrote to the store — a backup restore, manual SQL. Rows
 // that cannot be registered are skipped with a warning rather than failing the
-// whole reload: a cron that no longer parses, since the store may have been
-// written by an older version, or a cron that never fires again, since its
-// dates may have passed while it was stored. Reload does not write to the
-// store, so a skipped row stays Enabled.
+// whole reload. The warning says why: "skipping schedule: cron no longer
+// parses", since the store may have been written by an older version, or
+// "skipping schedule: cron never fires again", since its dates may have passed
+// while it was stored. Any other registration failure is logged as a plain
+// "skipping schedule" with the error. Reload does not write to the store, so a
+// skipped row stays Enabled.
 func (s *Scheduler) Reload(ctx context.Context) error {
 	list, err := s.store.List(ctx)
 	if err != nil {
