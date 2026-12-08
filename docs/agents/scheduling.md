@@ -197,7 +197,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   the stack overflows, which crashes the process. Without a year field, or
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
-- A schedule fires on its cron's dates only. go-quartz computes from now the
+- A schedule fires on its cron's dates only, except for the L, W and `#` day
+  fields at a midnight daylight saving change (see Limits). go-quartz computes from now the
   first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
   `Reload`) or after a fire the scheduler missed, as after the host slept. From
   a time that is not one of the cron's dates it rolls a day the month lacks
