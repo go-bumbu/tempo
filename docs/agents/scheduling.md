@@ -211,7 +211,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   field skips months: alone, it would fire `0 0 9 ? 1/3 MON-FRI` on
   2025-04-03 after 2025-01-31, skipping 1 and 2 April. When a fire falls in a
   month that started after the time searched from, and the day-of-week field
-  names days without `L` or `#`, the scheduler searches again from the start
+  names days without `L`, and without `#` other than `#5`, the scheduler
+  searches again from the start
   of that month, so this cron fires on 2025-04-01. go-quartz also skips
   fifth days of the week: when a month has no fifth d, it moves to the next
   month but keeps the day of the month it reached, so alone it would fire
@@ -223,8 +224,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   2026-08-14, then on 2026-09-15. The scheduler takes the fires of a W day
   after a time on it from the cron with day of month `*`, so this cron also
   fires at 17:00 on the 14th (see Limits for a `2W` case it misses). The
-  time of day is
-  go-quartz's, which moves a fire out of an hour that daylight saving skips:
+  time of day is go-quartz's, which moves a fire out of an hour that daylight
+  saving skips:
   `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
@@ -307,13 +308,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   field as `1-23`, as in `0 0,30 1-23 * * ?`, and give up its 00:xx fires. At
   Asuncion's change of 2023-10-01, even `0 0 0 * * ?` expired after its 23:00
   fire. In such a zone, schedule at 01:00 or later.
-- **`L`, `W` and `#` are go-quartz's.** A day field using them (`L`, `L-2`,
-  `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
-  are go-quartz's as computed; a go-quartz bug in them is not caught. `d#5`
-  is the exception: the scheduler finds its fires among go-quartz's fires on
-  every d. So are the fires of a W day after a time on it, which the
-  scheduler takes from the cron with day of month `*` (see Cron
-  expressions).
+- **The days of `L`, `W` and `#` are go-quartz's.** For a day field using
+  them (`L`, `L-2`, `15W`, `LW`, `6L`, `6#3`), the scheduler checks only the
+  month and year of a fire, not its day, so a go-quartz bug in those days is
+  not caught. It corrects the two it knows (see Cron expressions): it asks
+  go-quartz for every d of `d#5` and keeps those from the 29th on, and it
+  takes the fires of a W day after a time on it from the cron with day of
+  month `*`. One `2W` case stays wrong (next entry).
 - **`2W` can skip a month.** When go-quartz reaches a month the cron names
   from a month or year it does not name, and `2W` in that month is Friday the
   1st (the 2nd is a Saturday), it skips the month. When the month it reaches

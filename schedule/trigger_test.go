@@ -454,10 +454,11 @@ func TestTriggerKeepsTheHourDaylightSavingMoves(t *testing.T) {
 	})
 }
 
-// TestTriggerTrustsGoQuartzForLWAndHash pins that the trigger leaves the
-// fires of the forms it does not check, L, W and # and the @-descriptors, as
-// go-quartz computes them.
-func TestTriggerTrustsGoQuartzForLWAndHash(t *testing.T) {
+// TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight pins that the
+// trigger returns go-quartz's fires for the @-descriptors and for the L, W
+// and # days it does not correct: L, dL, d#1 to d#4, and a W day with one fire
+// on it.
+func TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight(t *testing.T) {
 	for _, cron := range []string{"@monthly", "@weekly", "0 0 0 L * ?", "0 15 10 ? * 6L", "0 15 10 ? * 6#3", "0 0 12 LW * ?"} {
 		t.Run(cron, func(t *testing.T) {
 			raw, err := quartz.NewCronTriggerWithLoc(cron, time.UTC)

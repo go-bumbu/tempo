@@ -23,17 +23,26 @@ import (
 // after 31 January, not on the 1st. cronTrigger searches again from the start
 // of the month of a fire that may follow such a skip.
 //
+// go-quartz skips months for d#5, the fifth d of a month, so cronTrigger asks
+// it for every d (see fifth). On a W day that is not the day the cron names,
+// go-quartz skips the rest of the day, so cronTrigger takes those fires from
+// the cron with day of month `*` (see everyDay). It takes the other days of L,
+// W and # from go-quartz unchecked.
+//
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
 // reports such a cron as expired.
 type cronTrigger struct {
-	quartz quartz.Trigger // go-quartz's CronTrigger for the cron, in loc
+	// quartz is go-quartz's CronTrigger for the cron, in loc, or for d#5, for
+	// the cron with d in its place (see fifth).
+	quartz quartz.Trigger
 	loc    *time.Location
 	// fields holds the values each field of the cron names, second to year,
-	// in Quartz numbering (day of the week 1 is Sunday). A nil set takes every
-	// value: `*` and `?`, a year field the cron does not have, and a field
-	// using L, W or #, which go-quartz gets right and cronTrigger does not
-	// check.
+	// in Quartz numbering (day of the week 1 is Sunday). A d#5 field holds d
+	// (see fifth). A nil set takes every value: `*` and `?`, a year field the
+	// cron does not have, and a field using L or W, or # other than d#5.
+	// cronTrigger does not check the days of those fields, and takes
+	// go-quartz's.
 	fields [7]valueSet
 	// fifth is set for a cron whose day-of-week field is d#5. go-quartz gets
 	// d#5 wrong, so quartz is built from the cron with d in its place, and
@@ -183,10 +192,11 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // the end of a month, it keeps the day of the month it reaches, which is at
 // most the 7th, and moves it to the next month the cron names, skipping that
 // month's named days before it. `0 30 0 ? 5,9,4 1-6` fires on Friday
-// 2024-05-31, then on Monday 2024-09-02, skipping Sunday the 1st. It never
-// holds for a day-of-week field of `*` or `?`, or one using L or #: those
-// days go-quartz gets right, and a day-of-month field using L or W would let
-// firesAt take the 1st.
+// 2024-05-31, then on Monday 2024-09-02, skipping Sunday the 1st. It holds
+// for d#5 too, which go-quartz is asked for as d (see fifth). It never holds
+// for a day-of-week field of `*`, `?`, dL or d#1 to d#4, which leave fields[5]
+// nil: cronTrigger takes those days from go-quartz unchecked, and firesAt
+// would take the 1st for them, as for a day-of-month field using L or W.
 func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bool {
 	return t.fields[5] != nil && from < first.UnixNano() && first.UnixNano() < next
 }
@@ -247,10 +257,10 @@ func (t *cronTrigger) onDate(at time.Time) bool {
 }
 
 // firesAt reports whether the cron names at, a time on a whole second: its
-// date, hour, minute and second. It holds for a day field using L, W or #,
-// which onDate takes on any day: go-quartz needs the other day field to be
-// `*` or `?`, so onDate refuses a fire of such a cron only for its month or
-// year, which the first instant of that month shares.
+// date, hour, minute and second. It holds for a day field using L or W, or #
+// other than d#5, which onDate takes on any day: go-quartz needs the other day
+// field to be `*` or `?`, so onDate refuses a fire of such a cron only for its
+// month or year, which the first instant of that month shares.
 func (t *cronTrigger) firesAt(at time.Time) bool {
 	return t.onDate(at) && t.fields[2].has(at.Hour()) &&
 		t.fields[1].has(at.Minute()) && t.fields[0].has(at.Second())
