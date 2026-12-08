@@ -42,8 +42,9 @@ import (
 // go-quartz builds each fire with time.Date, which resolves a wall time that a
 // daylight saving change skips or repeats to one instant or the other, a
 // different one each side of UTC, so go-quartz fires early or late there, or
-// reports expired. Near a change, cronTrigger asks go-quartz again in a zone
-// with the fixed offset of the time searched from, which goes on in wall time
+// reports expired. When the search starts near a change, or go-quartz fires
+// near one, however far ahead, cronTrigger asks go-quartz again in a zone with
+// the fixed offset in effect before that change, which goes on in wall time
 // (see quartzNext): a fire in a skipped hour comes the length of the gap
 // later, and only the first of several in that hour fires; a repeated hour
 // fires once, in its first pass, unless the search starts in its second pass,
@@ -283,9 +284,15 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // after the first pass goes on from its end. A search from the second pass
 // fires in that pass. The fixed offset gives the right instant for every wall
 // time before the next change and for the wall times it skips, before limit
-// (see fixedOffsetLimit); for a later fire, quartzNext takes go-quartz's in
-// loc, which time.Date gets right. A cron with no fire left still expires:
-// NextFireTime refuses a fire at or before from.
+// (see fixedOffsetLimit). A cron with no fire left still expires: NextFireTime
+// refuses a fire at or before from.
+//
+// For a later fire, quartzNext takes go-quartz's in loc, which time.Date gets
+// right unless it is near a later change: then quartzNext asks again in the
+// fixed offset in effect before that change, from shortly before it (see
+// nearChange). In New York, `0 30 2 ? 3 1#2` from 2026-03-08 03:30 EDT asks
+// for 02:30 on 2027-03-14, which time.Date makes 01:30 EST; it fires at
+// 03:30 EDT.
 func (t *cronTrigger) quartzNext(q goQuartzCron, from int64) (time.Time, error) {
 	next, err := q.NextFireTime(from)
 	at := time.Unix(0, from).In(t.loc)
@@ -294,7 +301,37 @@ func (t *cronTrigger) quartzNext(q goQuartzCron, from int64) (time.Time, error) 
 			return fire, nil
 		}
 	}
-	return time.Unix(0, next).In(t.loc), err
+	fire := time.Unix(0, next).In(t.loc)
+	if err != nil || next <= from {
+		return fire, err
+	}
+	if start, ok := nearChange(fire); ok && start.UnixNano() > from {
+		_, _, limit := nextChange(start)
+		if moved, ok := fixedOffsetNext(q.expr, start, limit); ok {
+			return moved, nil
+		}
+	}
+	return fire, nil
+}
+
+// nearChange reports whether go-quartz's fire, at, may be in the wrong pass of
+// a wall time that a daylight saving change skips or repeats, or delta early
+// for one it skips: whether at is within delta, the wall time the change skips
+// or repeats, before the change, or after one that repeats it. It returns
+// start, the instant before the change minus delta, from which a search in
+// start's fixed offset, before its limit (see nextChange), finds the right
+// fire. go-quartz searched in wall time and put no fire before at, and
+// time.Date gets every wall time before start right, so a search from start
+// loses no fire after the time go-quartz searched from.
+func nearChange(at time.Time) (time.Time, bool) {
+	change, delta, ok := inRepeat(at)
+	if !ok {
+		change, delta, _ = nextChange(at)
+		if delta == 0 || at.Before(change.Add(-delta.Abs())) {
+			return time.Time{}, false
+		}
+	}
+	return change.Add(-delta.Abs() - time.Nanosecond), true
 }
 
 // fixedOffsetNext returns the first fire of expr after at, in a zone with
@@ -315,9 +352,7 @@ func fixedOffsetNext(expr string, at time.Time, limit int64) (time.Time, bool) {
 // fixedOffsetLimit reports whether a search from at must run again in at's
 // fixed offset, given go-quartz's fire next or its error err in at's location,
 // and returns limit, the instant from which a fire found in that offset is
-// wrong: the next daylight saving change, or for one that skips delta of wall
-// time, the change plus delta, as the wall times it skips come delta later. A
-// zone with no change after at has no limit.
+// wrong (see nextChange).
 //
 // It must when at is in the second pass of a repeated wall time (see
 // inRepeat), and when go-quartz reports expired, returns a fire at or before
@@ -326,18 +361,28 @@ func fixedOffsetNext(expr string, at time.Time, limit int64) (time.Time, bool) {
 // pass of the wall time, or that comes after a fire go-quartz skipped there.
 // Elsewhere go-quartz's fire is right.
 func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
-	_, end := at.ZoneBounds()
-	limit, delta := int64(math.MaxInt64), time.Duration(0)
-	if !end.IsZero() {
-		_, before := at.Zone()
-		_, after := end.Zone()
-		delta = time.Duration(after-before) * time.Second
-		limit = end.Add(max(delta, 0)).UnixNano()
-	}
+	end, delta, limit := nextChange(at)
 	if _, _, ok := inRepeat(at); ok || err != nil || next <= at.UnixNano() {
 		return limit, true
 	}
 	return limit, delta != 0 && next >= end.Add(-delta.Abs()).UnixNano()
+}
+
+// nextChange returns the first daylight saving change after at, in at's
+// location, delta, the wall time it skips, or as a negative, the wall time it
+// repeats, and limit, the instant from which a fire found in at's fixed offset
+// is wrong: the change, or for one that skips wall time, the change plus delta,
+// as the wall times it skips come delta later. For a zone with no change after
+// at, the change is zero and there is no limit.
+func nextChange(at time.Time) (time.Time, time.Duration, int64) {
+	_, end := at.ZoneBounds()
+	if end.IsZero() {
+		return end, 0, math.MaxInt64
+	}
+	_, before := at.Zone()
+	_, after := end.Zone()
+	delta := time.Duration(after-before) * time.Second
+	return end, delta, end.Add(max(delta, 0)).UnixNano()
 }
 
 // inRepeat returns the last daylight saving change at or before at, in at's

@@ -1139,6 +1139,132 @@ func TestTriggerFiresARepeatedHourInItsFirstPassEastOfUTC(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresAtADaylightSavingChangeLongAfterTheSearchStarts pins that
+// the rules for a skipped or repeated hour hold for a fire near a change that
+// is not the first one after the time searched from: go-quartz's fire there is
+// in the wrong pass, or an hour early on a date the cron does not name, and the
+// trigger fires it once, at the right wall time.
+func TestTriggerFiresAtADaylightSavingChangeLongAfterTheSearchStarts(t *testing.T) {
+	newYork := loadLocation(t, "America/New_York")
+	losAngeles := loadLocation(t, "America/Los_Angeles")
+	santiago := loadLocation(t, "America/Santiago")
+	azores := loadLocation(t, "Atlantic/Azores")
+	berlin := loadLocation(t, "Europe/Berlin")
+	edt := time.FixedZone("EDT", -4*3600)
+	pdt := time.FixedZone("PDT", -7*3600)
+	clt := time.FixedZone("-04", -4*3600)
+	clst := time.FixedZone("-03", -3*3600)
+	azot := time.FixedZone("+00", 0)
+	cest := time.FixedZone("CEST", 2*3600)
+	cet := time.FixedZone("CET", 3600)
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// New York skips 02:00 to 03:00 on the second Sunday of March.
+			// go-quartz: 2027-03-14 01:30 EST, then 03:30 EDT.
+			fireCase: fireCase{
+				name: "02:30 on the second Sunday of March, chained over a fall-back change",
+				cron: "0 30 2 ? 3 1#2",
+				from: time.Date(2026, 3, 8, 3, 30, 0, 0, edt),
+				want: []time.Time{time.Date(2027, 3, 14, 3, 30, 0, 0, edt), time.Date(2028, 3, 12, 3, 30, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			// go-quartz: 2026-03-08 01:30 EST.
+			fireCase: fireCase{
+				name: "02:30 on the second Sunday of March, chained from the year before",
+				cron: "0 30 2 ? 3 1#2",
+				from: time.Date(2025, 3, 9, 3, 30, 0, 0, edt),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			fireCase: fireCase{
+				name:    "02:30 on a change day in a year, from before a fall-back change",
+				cron:    "0 30 2 14 3 ? 2027",
+				from:    time.Date(2026, 10, 1, 0, 0, 0, 0, edt),
+				want:    []time.Time{time.Date(2027, 3, 14, 3, 30, 0, 0, edt)},
+				expired: true,
+			},
+			loc: newYork,
+		},
+		{
+			fireCase: fireCase{
+				name: "02:30 on the second Sunday of March in Los Angeles",
+				cron: "0 30 2 ? 3 1#2",
+				from: time.Date(2026, 3, 8, 3, 30, 0, 0, pdt),
+				want: []time.Time{time.Date(2027, 3, 14, 3, 30, 0, 0, pdt)},
+			},
+			loc: losAngeles,
+		},
+		{
+			// Santiago skips Sunday 00:00 to 01:00 on the first Sunday of
+			// September. go-quartz: Saturday 2026-09-05 23:00 -04, a date the
+			// cron does not name, then Sunday 01:00 -03.
+			fireCase: fireCase{
+				name: "midnight on the first Sunday of September",
+				cron: "0 0 0 ? 9 1#1",
+				from: time.Date(2025, 9, 7, 1, 0, 0, 0, clst),
+				want: []time.Time{time.Date(2026, 9, 6, 1, 0, 0, 0, clst), time.Date(2027, 9, 5, 1, 0, 0, 0, clst)},
+			},
+			loc: santiago,
+		},
+		{
+			// Santiago repeats Saturday 23:00 to 24:00 on 2026-04-04. From the
+			// end of the first pass, the next fire is the Saturday before the
+			// September change, not 23:30 in the second pass.
+			fireCase: fireCase{
+				name: "23:30 on the first Saturday of April and September, from the first pass",
+				cron: "0 30 23 ? 4,9 7#1",
+				from: time.Date(2026, 4, 4, 23, 45, 0, 0, clst),
+				want: []time.Time{time.Date(2026, 9, 5, 23, 30, 0, 0, clt)},
+			},
+			loc: santiago,
+		},
+		{
+			// The Azores skip Sunday 00:00 to 01:00 on the last Sunday of
+			// March. go-quartz: Saturday 2026-03-28 23:30 -01.
+			fireCase: fireCase{
+				name: "00:30 on the last Sunday of March",
+				cron: "0 30 0 ? 3 1L",
+				from: time.Date(2025, 3, 30, 1, 30, 0, 0, azot),
+				want: []time.Time{time.Date(2026, 3, 29, 1, 30, 0, 0, azot)},
+			},
+			loc: azores,
+		},
+		{
+			// Berlin repeats 02:00 to 03:00 on the last Sunday of October.
+			// go-quartz: 2026-10-25 02:30 CET.
+			fireCase: fireCase{
+				name: "02:30 on the last Sunday of October, chained from the year before",
+				cron: "0 30 2 ? 10 1L",
+				from: time.Date(2025, 10, 26, 2, 30, 0, 0, cest),
+				want: []time.Time{time.Date(2026, 10, 25, 2, 30, 0, 0, cest), time.Date(2027, 10, 31, 2, 30, 0, 0, cest)},
+			},
+			loc: berlin,
+		},
+		{
+			// go-quartz: 2012-10-28 02:30 CET.
+			fireCase: fireCase{
+				name: "02:30 on 28 October, from before the spring-forward change",
+				cron: "0 30 2 28 10 ?",
+				from: time.Date(2012, 1, 1, 0, 0, 0, 0, cet),
+				want: []time.Time{time.Date(2012, 10, 28, 2, 30, 0, 0, cest), time.Date(2013, 10, 28, 2, 30, 0, 0, cet)},
+			},
+			loc: berlin,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
 // TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight pins that the
 // trigger returns go-quartz's fires for the @-descriptors and for the L, W
 // and # days it does not correct: L, dL, d#1 to d#4, and a W day with one fire
