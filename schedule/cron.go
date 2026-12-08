@@ -70,8 +70,9 @@ func translateDayOfWeek(field string) string {
 // go-quartz then rejects.
 //
 // The exception is a range whose end is spelled 7 or SUN (see isSeventhDay)
-// and whose start is not. It cannot keep its shape, because Quartz counts
-// Sunday as 1, the first day. SUN at the start of a range whose end is a
+// and whose start is neither a number that reads as 7 nor, when the end is
+// SUN, SUN too. It cannot keep its shape, because Quartz counts Sunday as 1,
+// the first day. SUN at the start of a range whose end is a
 // number that reads as 7 (see readsAsSeven) opens the week, as 0 does. Without
 // a step it becomes the range up to Saturday plus Sunday, and a named start
 // other than SUN is kept: "5-7" becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1",
