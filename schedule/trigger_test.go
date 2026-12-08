@@ -643,6 +643,90 @@ func TestTriggerKeepsTheHourDaylightSavingMoves(t *testing.T) {
 	})
 }
 
+// loadLocation returns the time zone name, failing the test when it cannot.
+func loadLocation(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return loc
+}
+
+// Fixed zones that name the offsets the daylight saving tests expect.
+var (
+	est    = time.FixedZone("EST", -5*3600)
+	edt    = time.FixedZone("EDT", -4*3600)
+	minus1 = time.FixedZone("-01", -3600)
+)
+
+// TestTriggerFiresAfterADaylightSavingGap pins that a search starting in the
+// last hour before a change that skips an hour fires after the change. West
+// of UTC, go-quartz puts a fire in the skipped hour an hour early, before the
+// time it searched from, and reports expired.
+func TestTriggerFiresAfterADaylightSavingGap(t *testing.T) {
+	newYork := loadLocation(t, "America/New_York")
+	azores := loadLocation(t, "Atlantic/Azores")
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// New York skips 02:00 EST to 03:00 EDT on 2026-03-08.
+			fireCase: fireCase{
+				name: "every 5 minutes",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 3, 8, 1, 55, 0, 0, est),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 0, 0, 0, edt), time.Date(2026, 3, 8, 3, 5, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			fireCase: fireCase{
+				name: "every half hour",
+				cron: "0 0,30 * * * ?",
+				from: time.Date(2026, 3, 8, 1, 30, 0, 0, est),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 0, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			// The first fire after the change is not at the change.
+			fireCase: fireCase{
+				name: "minutes 15 and 45",
+				cron: "0 15,45 * * * ?",
+				from: time.Date(2026, 3, 8, 1, 50, 0, 0, est),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 15, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			// The Azores skip midnight, -01 to +00, on 2026-03-29.
+			fireCase: fireCase{
+				name: "every half hour at midnight",
+				cron: "0 0,30 * * * ?",
+				from: time.Date(2026, 3, 28, 23, 30, 0, 0, minus1),
+				want: []time.Time{utc(2026, 3, 29, 1, 0), utc(2026, 3, 29, 1, 30)},
+			},
+			loc: azores,
+		},
+		{
+			fireCase: fireCase{
+				name:    "a cron with no fire after the change still expires",
+				cron:    "0 */5 1 8 3 ? 2026",
+				from:    time.Date(2026, 3, 8, 1, 55, 0, 0, est),
+				expired: true,
+			},
+			loc: newYork,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
 // TestTriggerKeepsGoQuartzsFiresWhereItGetsLWAndHashRight pins that the
 // trigger returns go-quartz's fires for the @-descriptors and for the L, W
 // and # days it does not correct: L, dL, d#1 to d#4, and a W day with one fire

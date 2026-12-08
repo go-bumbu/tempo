@@ -156,13 +156,14 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 
 // NextFireTime returns the first fire after prev, in Unix nanoseconds.
 //
-// It asks go-quartz, and returns its fire when the cron names that date: its
-// year, month, day of the month and day of the week in the trigger's
-// location. The time of day is go-quartz's, which moves a fire out of an hour
-// that daylight saving skips. When the cron names the date but go-quartz may
-// have skipped named days of the week before it (see mayHaveSkipped), the
-// search goes on from the first instant of the fire's month, which fires
-// itself when the cron names it.
+// It asks go-quartz (see quartzNext, which searches again where daylight
+// saving makes go-quartz report expired too early), and returns its fire when
+// the cron names that date: its year, month, day of the month and day of the
+// week in the trigger's location. The time of day is go-quartz's, which moves
+// a fire out of an hour that daylight saving skips. When the cron names the
+// date but go-quartz may have skipped named days of the week before it (see
+// mayHaveSkipped), the search goes on from the first instant of the fire's
+// month, which fires itself when the cron names it.
 //
 // When the cron does not name the date, go-quartz rolled a day the month lacks
 // into this month, and skipped what came before in it, such as the 1st of
@@ -190,7 +191,7 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 	}
 	from := prev
 	for {
-		next, err := t.quartz.NextFireTime(from)
+		next, err := t.quartzNext(from)
 		if later, ok := t.laterOnWDay(from, next, err); ok {
 			return later, nil
 		}
@@ -221,6 +222,49 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 		}
 		from = restart.UnixNano()
 	}
+}
+
+// quartzNext returns go-quartz's first fire after from, or its error, searching
+// again where daylight saving makes go-quartz report expired while the cron
+// has fires left. go-quartz builds each fire with time.Date, which, west of
+// UTC, puts a wall time that a change skips one delta early, the length of
+// the gap. From within that delta before the change, such a fire is at or
+// before from, and go-quartz reports expired: New York `*/5` from 01:55 EST
+// on 2026-03-08 asks for 02:00, which time.Date makes 01:00 EST.
+//
+// When go-quartz reports expired, or returns a fire at or before from, and
+// from is within the last delta before a change that skips delta (see
+// beforeGap), the search goes on from the change, which fires itself when the
+// cron names it. It searches again once only and returns what go-quartz
+// returns then; NextFireTime refuses a fire at or before from as expired, so
+// a cron with no fire left still expires.
+func (t *cronTrigger) quartzNext(from int64) (int64, error) {
+	next, err := t.quartz.NextFireTime(from)
+	if err == nil && next > from {
+		return next, nil
+	}
+	if change, ok := beforeGap(time.Unix(0, from).In(t.loc)); ok {
+		if t.firesAt(change) {
+			return change.UnixNano(), nil
+		}
+		return t.quartz.NextFireTime(change.UnixNano())
+	}
+	return next, err
+}
+
+// beforeGap returns the next daylight saving change after at, in at's
+// location, and reports whether it skips wall time and at is within the
+// wall time it skips before it: for a change that moves clocks forward by
+// delta, at is in [change - delta, change).
+func beforeGap(at time.Time) (time.Time, bool) {
+	_, change := at.ZoneBounds()
+	if change.IsZero() {
+		return change, false
+	}
+	_, before := at.Zone()
+	_, after := change.Zone()
+	delta := time.Duration(after-before) * time.Second
+	return change, delta > 0 && !at.Before(change.Add(-delta))
 }
 
 // mayHaveSkipped reports whether go-quartz may have skipped days of the week
