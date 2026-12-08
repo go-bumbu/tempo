@@ -173,7 +173,11 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   6-field form and keeps its meaning.
 - A step from a single day is not the same as a step on a range to 7: `1/2`
   is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
-  Sunday.
+  Sunday. A step from 7 (also `07`), the last day of the week, is Sunday
+  only: `7/2` is stored as `1`. Versions before this read it as Quartz `1/2`,
+  Sun, Tue, Thu and Sat, so a 5-field `7/n` cron written straight to the store
+  (`Store.Save`, SQL) now fires on Sundays only; one stored through `Create` or
+  `Update` is in the 6-field form and keeps its days.
 - A step applies to its own list element: `1-3/2,5` fires Mon, Wed, Fri.
 - One of the two day fields must be `*` or `?`, in the 5-field form too:
   `0 0 29 2 1` is refused. Unix cron fires it when either day field matches,

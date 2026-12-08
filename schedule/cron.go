@@ -39,7 +39,8 @@ const MaxCronYear = 2261
 // included: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
 // "1,3,5,7". "7-7", "7-SUN" and "SUN-SUN" stay Sunday only, with a step too.
 // A range from 7 to another day, such as "7-5" or "7-SAT", wraps around the end
-// of the week; it is left as written, and ValidateCron refuses it.
+// of the week; it is left as written, and ValidateCron refuses it. A step from
+// 7, such as "7/2", is Sunday only and becomes "1".
 // Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
 // the second occurrence — are passed through as-is, so a 5-field expression
 // carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2"
@@ -87,7 +88,11 @@ func translateDayOfWeek(field string) string {
 // Sunday only: "7-7", "7-SUN", "7-SUN/2", "SUN-SUN" and "SUN-SUN/2". A range
 // from 7 to another day wraps around the end of the week, and is passed
 // through as written for ValidateCron to refuse (see wrapsFromSeven): "7-5",
-// "7-SAT", "7-5/2".
+// "7-SAT", "7-5/2". A step from a number that reads as 7, such as "7/2" or
+// "07/3", starts on the last day of the week and reaches no other, so it
+// becomes Sunday alone, "1", where the plain "1/2" would step on through the
+// Quartz week. With a step that is not a positive number it gets the plain
+// translation, and go-quartz rejects it.
 func translateDayPart(part string) string {
 	if wrapsFromSeven(part) {
 		return part // refused (see checkUnixDayOfWeek)
@@ -106,6 +111,11 @@ func translateDayPart(part string) string {
 		}
 		if days, ok := expandToSunday(start, step); ok {
 			return days
+		}
+	}
+	if !isRange && hasStep && readsAsSeven(start) {
+		if n, err := strconv.Atoi(step); err == nil && n >= 1 {
+			return "1" // a step from 7, the last day, reaches no other: Sunday only
 		}
 	}
 

@@ -146,6 +146,12 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 		{dow: "1-5/2", want: "2-6/2", days: []time.Weekday{mon, wed, fri}},
 		{dow: "1/2", want: "2/2", days: []time.Weekday{mon, wed, fri}},
 
+		// A step from 7 starts at the end of the week: Sunday only.
+		{dow: "7/2", want: "1", days: []time.Weekday{sun}},
+		{dow: "07/3", want: "1", days: []time.Weekday{sun}},
+		{dow: "7/1", want: "1", days: []time.Weekday{sun}},
+		{dow: "1,7/2", want: "2,1", days: []time.Weekday{sun, mon}},
+
 		// A step applies to its own list element only.
 		{dow: "1-3/2,5", want: "2-4/2,6", days: []time.Weekday{mon, wed, fri}},
 	}
@@ -262,7 +268,10 @@ func TestValidateCron(t *testing.T) {
 	})
 
 	t.Run("rejects a bad start or step on a range ending in 7", func(t *testing.T) {
-		for _, expr := range []string{"0 3 * * 8-7", "0 3 * * 8-7/2", "0 3 * * XYZ-7/2", "0 3 * * 1-7/0", "0 3 * * 1-7/x"} {
+		for _, expr := range []string{
+			"0 3 * * 8-7", "0 3 * * 8-7/2", "0 3 * * XYZ-7/2", "0 3 * * 1-7/0", "0 3 * * 1-7/x",
+			"0 3 * * 7/0", "0 3 * * 7/x", "0 3 * * 7/-1",
+		} {
 			if err := ValidateCron(expr); err == nil {
 				t.Errorf("ValidateCron(%q) = nil, want an error", expr)
 			}
@@ -529,6 +538,7 @@ func TestNormalizeCronIsIdempotent(t *testing.T) {
 		"0 3 * * Mon,Wed,Fri",
 		"0 3 * * MON,6",
 		"0 3 * * 6,MON",
+		"0 3 * * 7/2",
 		"0 0 2 * * *",
 		"0 0 3 * * 1",
 	}
