@@ -217,10 +217,11 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   the stack overflows, which crashes the process. Without a year field, or
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
-- A schedule fires on its cron's dates only, except for a fire that a
-  daylight saving gap moves past midnight (see "Daylight saving changes"),
-  and for the days of `L`, `LW` and `#`, which the scheduler takes from
-  go-quartz without checking them (see Limits).
+- A schedule fires on its cron's dates only, except for a fire late in the
+  evening of a date it names, in an hour that daylight saving skips, which
+  moves forward by the gap onto the next date (see "Daylight saving
+  changes"), and for the days of `L`, `LW` and `#`, which the scheduler takes
+  from go-quartz without checking them (see Limits).
   go-quartz computes from now the first fire after a registration (`Create`,
   `Update`, `SetEnabled`, `Start`, `Reload`) or after a fire the scheduler
   missed, as after the host slept. From a time that is not one of the cron's
@@ -282,7 +283,10 @@ scheduler goes on in wall time, as Java Quartz does:
   `0 0 0 ? * SUN` and `0 0 0 ? * 1#1` all fire that day at 01:00. A fire late
   in the evening can move onto the next date: America/Nuuk skipped Saturday
   23:00 to Sunday 00:00 on 2024-03-30, so `0 30 23 ? * SAT` fired on Sunday
-  2024-03-31 at 00:30.
+  2024-03-31 at 00:30. This holds however far ahead of the search the change
+  is: `0 30 2 ? 3 1#2` in New York fires at 03:30 EDT on the second Sunday of
+  March every year, and `0 0 0 ? 9 1#1` in Santiago at 01:00 on Sunday
+  2026-09-06, a year after its fire on 2025-09-07.
 - **Only the first fire in a skipped hour is kept**, as in Quartz: the search
   after it goes on from the wall time it moved to. `0 0,30 2 * * ?` in
   Europe/Berlin fires at 03:00 on 2026-03-29 and loses 02:30. Africa/Cairo
@@ -296,8 +300,10 @@ scheduler goes on in wall time, as Java Quartz does:
   wall clock never goes back. `*/5 * * * *` in New York fires at 01:55 EDT on
   2026-11-01, then at 02:00 EST, and not through 01:00-01:55 EST again.
   `0 30 2 * * ?` in Berlin fires at 02:30 CEST on 2026-10-25, not at 02:30
-  CET. The days of `nW` and `LW` follow the same rule: `0 30 23 31W 10 ?` in
-  Cairo fired at 23:30 EEST on Thursday 2024-10-31, the first pass.
+  CET, and `0 30 2 28 10 ?` registered in Berlin in January 2012 fired at
+  02:30 CEST on 2012-10-28. The days of `nW` and `LW` follow the same rule:
+  `0 30 23 31W 10 ?` in Cairo fired at 23:30 EEST on Thursday 2024-10-31, the
+  first pass.
 - **A search that starts inside a change resumes on the wall clock.** A cron
   registered, or a next fire computed after a missed one, in the hour before
   a gap or in the second pass of a repeated hour goes on from the wall time
