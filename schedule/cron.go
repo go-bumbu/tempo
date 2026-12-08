@@ -20,16 +20,17 @@ import (
 //
 // The day-of-week translation covers what Unix cron itself can express: plain
 // numbers, lists, ranges and steps. Numbers are translated; wildcards and named
-// days are left alone, except in a range whose end is spelled 7 or SUN and
-// whose start is not. Quartz counts Sunday first, so such a range is rewritten,
-// with SUN at the end counting as 7: "5-7" becomes "6-7,1", "SAT-SUN" becomes
-// "SAT-7,1" and "0-SUN" becomes "1-7". With a step it is expanded to day
-// numbers, a named start included: "1-7/2" and "MON-7/2" both become "2,4,6,1".
-// Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
-// the second occurrence — are passed through as-is, so a 5-field expression
-// carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2" fires
-// on the second Sunday, not the second Monday a Unix reader would expect. Write
-// the full 6-field Quartz form when using those tokens.
+// days are left alone, except in a range whose end is a number that reads as 7,
+// such as 7 or 07, or SUN, and whose start is not. Quartz counts Sunday first,
+// so such a range is rewritten, with SUN at the end counting as 7: "5-7"
+// becomes "6-7,1", "SAT-SUN" becomes "SAT-7,1" and "0-SUN" becomes "1-7". With
+// a step it is expanded to day numbers, a named start included: "1-7/2" and
+// "MON-7/2" both become "2,4,6,1". Quartz-only tokens — "L" for the last such
+// day of the month, "5L", "1#2" for the second occurrence — are passed through
+// as-is, so a 5-field expression carrying one keeps Quartz's numbering rather
+// than Unix's: "0 3 * * 1#2" fires on the second Sunday, not the second Monday
+// a Unix reader would expect. Write the full 6-field Quartz form when using
+// those tokens.
 func NormalizeCron(expr string) string {
 	expr = strings.TrimSpace(expr)
 	fields := strings.Fields(expr)
