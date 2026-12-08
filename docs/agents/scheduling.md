@@ -252,16 +252,20 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   date the cron does not name is dropped: `0 0 0 ? * SUN` in Santiago skips the
   Sunday of the change every September, since its 23:00 fire falls on the
   Saturday, and `0 0 0 1 * ?` skipped Asuncion's 2023-10-01 the same way. Some
-  crons expire for good at such a change, in go-quartz too: the schedule stays
-  `Enabled` with a nil `NextFireAt` and never fires again (see "An expired
-  schedule stays enabled"). In Santiago, any cron with more than one fire in
-  hour 0 on the day of the change expires. `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then
-  expires. `0 * 0 7 * ?` and `* * 0 7 9 ?` expire without firing, since their
-  23:00 fires fall on the 6th, a date they do not name: a running one stops
-  after its last fire before the change, and from then until the change
-  `Create` refuses one with `ErrCronExpired`. At Asuncion's change of
-  2023-10-01, even `0 0 0 * * ?` expired after its 23:00 fire. In such a
-  zone, schedule at 01:00 or later.
+  crons expire at such a change, in go-quartz too: a running schedule stops
+  after its last fire before the change and stays `Enabled` with a nil
+  `NextFireAt` (see "An expired schedule stays enabled"). A restart or
+  `Reload` after the change registers it again, and it fires as before; so
+  does an `Update`, or `SetEnabled` turning it off and on again (setting
+  `true` on an enabled schedule changes nothing). In the hour before the
+  change, registering a cron with a fire in hour 0 on the day of the change
+  can fail the same way: `Create`, `Update` and `SetEnabled` refuse it with
+  `ErrCronExpired`, and `Start` and `Reload` skip it with the warning. In
+  Santiago, a cron that names both the day of the change and the day before,
+  with more than one fire in hour 0, expires: `0 0,30 0 * * ?` fires at 23:00
+  and 23:30 on 2025-09-06, then expires until the next registration. At
+  Asuncion's change of 2023-10-01, even `0 0 0 * * ?` expired after its 23:00
+  fire. In such a zone, schedule at 01:00 or later.
 - **`L`, `W` and `#` are go-quartz's.** A day field using them (`L`, `L-2`,
   `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
   are go-quartz's as computed; a go-quartz bug in them is not caught.

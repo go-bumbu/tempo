@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-	_ "time/tzdata" // Europe/Zurich, wherever the tests run
+	_ "time/tzdata" // Europe/Zurich and America/Santiago, wherever the tests run
 
 	"github.com/reugn/go-quartz/quartz"
 )
@@ -213,7 +213,8 @@ func (f triggerFunc) Description() string                    { return "triggerFu
 
 // TestTriggerSearchesOnFromAWrongFireInTheSameMonth pins that the search moves
 // forward when go-quartz returns a wrong date in the month it searched from,
-// whose first instant the search must not go back to. go-quartz does this
+// whose first instant the search must not go back to: it goes on from the day
+// after the wrong fire. go-quartz does this
 // where daylight saving skips midnight: `0 0 0 1,31 * ?` in America/Asuncion
 // from 2023-09-28 fires on 30 September at 23:00.
 func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
@@ -226,12 +227,53 @@ func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
 		switch prev {
 		case from.UnixNano():
 			return wrong.UnixNano(), nil
-		case wrong.UnixNano():
+		case utc(2027, 3, 16, 0, 0).UnixNano(): // the day after the wrong fire
 			return right.UnixNano(), nil
 		}
 		return 0, fmt.Errorf("unexpected search from %v", time.Unix(0, prev).UTC())
 	})
 	checkFires(t, tr, fireCase{from: from, want: []time.Time{right}})
+}
+
+// TestTriggerSearchesPastAMidnightDaylightSavingSkips pins that a cron fires
+// again after a change that skips its midnight. America/Santiago skips
+// midnight on 2025-09-07: go-quartz moves the fires of hour 0 on the 7th to
+// 23:00 on the 6th, a date these crons do not name, and finds no fire after
+// them.
+func TestTriggerSearchesPastAMidnightDaylightSavingSkips(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	at := func(y int, m time.Month, d, h, min int) time.Time {
+		return time.Date(y, m, d, h, min, 0, 0, santiago)
+	}
+	tests := []fireCase{
+		{
+			name: "hour 0 of every 7th",
+			cron: "0 * 0 7 * ?",
+			from: at(2025, 9, 1, 0, 0),
+			want: []time.Time{at(2025, 10, 7, 0, 0), at(2025, 10, 7, 0, 1)},
+		},
+		{
+			// The 7th starts at 01:00, which fires itself.
+			name: "hours 0 and 1 of every 7th",
+			cron: "0 0 0,1 7 * ?",
+			from: at(2025, 9, 1, 0, 0),
+			want: []time.Time{at(2025, 9, 7, 1, 0), at(2025, 10, 7, 0, 0)},
+		},
+		{
+			name: "hour 0 of 7 September",
+			cron: "* * 0 7 9 ?",
+			from: at(2025, 9, 1, 0, 0),
+			want: []time.Time{at(2026, 9, 7, 0, 0)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, santiago), tc)
+		})
+	}
 }
 
 // TestTriggerKeepsTheHourDaylightSavingMoves pins that the trigger checks a

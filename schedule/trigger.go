@@ -87,8 +87,11 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // that daylight saving skips. When the cron does not name the date, go-quartz
 // rolled a day the month lacks into this month, and skipped what came before
 // in it, such as the 1st of `1,31`. So the search goes on from the first
-// instant of that month, which fires itself when the cron names it, or from
-// the wrong fire when that instant is not after the time searched from.
+// instant of that month, which fires itself when the cron names it. When that
+// instant is not after the time searched from, the search goes on from the
+// first instant of the day after the wrong fire, which fires itself when the
+// cron names it: where daylight saving skips midnight, go-quartz moves the
+// fires of hour 0 to the evening before, and finds no fire after them.
 //
 // It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
 // fire left, when go-quartz returns a time at or before the one it searched
@@ -112,13 +115,29 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
 		switch {
 		case first.UnixNano() <= from:
-			from = next
+			day := dayAfter(at)
+			if t.firesAt(day) {
+				return day.UnixNano(), nil
+			}
+			from = day.UnixNano()
 		case t.firesAt(first):
 			return first.UnixNano(), nil
 		default:
 			from = first.UnixNano()
 		}
 	}
+}
+
+// dayAfter returns the first instant of the day after the date of at, in at's
+// location, which is always after at. When daylight saving skips that
+// midnight, time.Date moves it back onto the date of at, so the day starts at
+// the change instead: the end of the zone in effect before it.
+func dayAfter(at time.Time) time.Time {
+	day := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, 0, at.Location())
+	if day.Day() == at.Day() {
+		_, day = day.ZoneBounds()
+	}
+	return day
 }
 
 // onDate reports whether the cron names the date of at: its year, month, day
