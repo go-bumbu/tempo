@@ -583,7 +583,8 @@ func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
 // again after a change that skips its midnight. America/Santiago skips
 // midnight on 2025-09-07: go-quartz moves the fires of hour 0 on the 7th to
 // 23:00 on the 6th, a date these crons do not name, and finds no fire after
-// them.
+// them. The first of them moves on to 01:00, after the gap; the others are
+// not fired.
 func TestTriggerSearchesPastAMidnightDaylightSavingSkips(t *testing.T) {
 	santiago, err := time.LoadLocation("America/Santiago")
 	if err != nil {
@@ -597,7 +598,7 @@ func TestTriggerSearchesPastAMidnightDaylightSavingSkips(t *testing.T) {
 			name: "hour 0 of every 7th",
 			cron: "0 * 0 7 * ?",
 			from: at(2025, 9, 1, 0, 0),
-			want: []time.Time{at(2025, 10, 7, 0, 0), at(2025, 10, 7, 0, 1)},
+			want: []time.Time{at(2025, 9, 7, 1, 0), at(2025, 10, 7, 0, 0), at(2025, 10, 7, 0, 1)},
 		},
 		{
 			// The 7th starts at 01:00, which fires itself.
@@ -610,7 +611,7 @@ func TestTriggerSearchesPastAMidnightDaylightSavingSkips(t *testing.T) {
 			name: "hour 0 of 7 September",
 			cron: "* * 0 7 9 ?",
 			from: at(2025, 9, 1, 0, 0),
-			want: []time.Time{at(2026, 9, 7, 0, 0)},
+			want: []time.Time{at(2025, 9, 7, 1, 0), at(2026, 9, 7, 0, 0)},
 		},
 		{
 			// With hour `*` asked for as 0-23, go-quartz does not step to
@@ -797,6 +798,105 @@ func TestTriggerFiresInARepeatedHour(t *testing.T) {
 				expired: true,
 			},
 			loc: newYork,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, tc.loc), tc.fireCase)
+		})
+	}
+}
+
+// TestTriggerMovesAFireInASkippedHourForward pins that a fire at a wall time
+// that a change skips comes the length of the gap later, as in Java Quartz and
+// java.time. West of UTC, go-quartz puts it the length of the gap early, in
+// the hour before the change, a time the cron may not name, on a date it may
+// not name. A cron with several fires in the skipped hour keeps only the
+// first. East of UTC, go-quartz moves the fire forward itself.
+func TestTriggerMovesAFireInASkippedHourForward(t *testing.T) {
+	newYork := loadLocation(t, "America/New_York")
+	santiago := loadLocation(t, "America/Santiago")
+	asuncion := loadLocation(t, "America/Asuncion")
+	nuuk := loadLocation(t, "America/Nuuk")
+	berlin := loadLocation(t, "Europe/Berlin")
+	cairo := loadLocation(t, "Africa/Cairo")
+	tests := []struct {
+		fireCase
+		loc *time.Location
+	}{
+		{
+			// New York skips 02:00 EST to 03:00 EDT on 2026-03-08.
+			// go-quartz: 01:30 EST.
+			fireCase: fireCase{
+				name: "02:30 in New York",
+				cron: "0 30 2 * * ?",
+				from: time.Date(2026, 3, 7, 12, 0, 0, 0, est),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, edt), time.Date(2026, 3, 9, 2, 30, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			// 02:30 moves to 03:30, which fires once.
+			fireCase: fireCase{
+				name: "02:30 and 03:30 in New York",
+				cron: "0 30 2,3 * * ?",
+				from: time.Date(2026, 3, 7, 12, 0, 0, 0, est),
+				want: []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, edt), time.Date(2026, 3, 9, 2, 30, 0, 0, edt)},
+			},
+			loc: newYork,
+		},
+		{
+			// Santiago skips midnight, -04 to -03, on Sunday 2025-09-07.
+			// go-quartz: Saturday 23:00 -04, a day the cron does not name.
+			fireCase: fireCase{
+				name: "Sunday midnight in Santiago",
+				cron: "0 0 0 ? * SUN",
+				from: time.Date(2025, 9, 5, 0, 0, 0, 0, minus4),
+				want: []time.Time{time.Date(2025, 9, 7, 1, 0, 0, 0, minus3), time.Date(2025, 9, 14, 0, 0, 0, 0, minus3)},
+			},
+			loc: santiago,
+		},
+		{
+			// Asuncion skips midnight, -04 to -03, on 2023-10-01.
+			// go-quartz: 30 September at 23:00 -04.
+			fireCase: fireCase{
+				name: "midnight on the 1st in Asuncion",
+				cron: "0 0 0 1 * ?",
+				from: time.Date(2023, 9, 15, 0, 0, 0, 0, minus4),
+				want: []time.Time{time.Date(2023, 10, 1, 1, 0, 0, 0, minus3), time.Date(2023, 11, 1, 0, 0, 0, 0, minus3)},
+			},
+			loc: asuncion,
+		},
+		{
+			// Nuuk skips Saturday 23:00, -02 to -01, on 2024-03-30: the fire
+			// moves on to Sunday, a day the cron does not name.
+			fireCase: fireCase{
+				name: "Saturday 23:30 in Nuuk",
+				cron: "0 30 23 ? * SAT",
+				from: time.Date(2024, 3, 28, 0, 0, 0, 0, nuuk),
+				want: []time.Time{time.Date(2024, 3, 31, 0, 30, 0, 0, minus1), time.Date(2024, 4, 6, 23, 30, 0, 0, minus1)},
+			},
+			loc: nuuk,
+		},
+		{
+			// Berlin skips 02:00 CET to 03:00 CEST on 2026-03-29.
+			fireCase: fireCase{
+				name: "02:00 and 02:30 in Berlin",
+				cron: "0 0,30 2 * * ?",
+				from: time.Date(2026, 3, 28, 12, 0, 0, 0, berlin),
+				want: []time.Time{time.Date(2026, 3, 29, 3, 0, 0, 0, berlin), time.Date(2026, 3, 30, 2, 0, 0, 0, berlin)},
+			},
+			loc: berlin,
+		},
+		{
+			// Cairo skips midnight, EET to EEST, on 2026-04-24.
+			fireCase: fireCase{
+				name: "00:00 and 00:30 in Cairo",
+				cron: "0 0,30 0 * * ?",
+				from: time.Date(2026, 4, 23, 12, 0, 0, 0, cairo),
+				want: []time.Time{time.Date(2026, 4, 24, 1, 0, 0, 0, cairo), time.Date(2026, 4, 25, 0, 0, 0, 0, cairo)},
+			},
+			loc: cairo,
 		},
 	}
 	for _, tc := range tests {

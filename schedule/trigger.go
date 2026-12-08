@@ -159,11 +159,12 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // It asks go-quartz (see quartzNext, which searches again where daylight
 // saving makes go-quartz report expired too early), and returns its fire when
 // the cron names that date: its year, month, day of the month and day of the
-// week in the trigger's location. The time of day is go-quartz's, which moves
-// a fire out of an hour that daylight saving skips. When the cron names the
-// date but go-quartz may have skipped named days of the week before it (see
-// mayHaveSkipped), the search goes on from the first instant of the fire's
-// month, which fires itself when the cron names it.
+// week in the trigger's location. The time of day is go-quartz's, except for
+// a fire at a wall time that daylight saving skips, which comes the length of
+// the gap later, on whatever date that is (see outOfGap). When the cron names
+// the date but go-quartz may have skipped named days of the week before it
+// (see mayHaveSkipped), the search goes on from the first instant of the
+// fire's month, which fires itself when the cron names it.
 //
 // When the cron does not name the date, go-quartz rolled a day the month lacks
 // into this month, and skipped what came before in it, such as the 1st of
@@ -171,8 +172,8 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // fires itself when the cron names it. When that instant is not after the time
 // searched from, the search goes on from the first instant of the day after
 // the wrong fire, which fires itself when the cron names it: where daylight
-// saving skips midnight, go-quartz moves the fires of hour 0 to the evening
-// before, and finds no fire after them.
+// saving skips midnight, go-quartz can put a day it rolled into the next
+// month, as the 31st of `31` after 30 September, in the evening before.
 //
 // It returns quartz.ErrTriggerExpired, as go-quartz does for a cron with no
 // fire left, when go-quartz returns a time at or before the one it searched
@@ -203,13 +204,19 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 			return 0, quartz.ErrTriggerExpired
 		}
 		first := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, t.loc)
+		fire, named := next, t.onDate(at)
+		if moved, ok := t.outOfGap(at); ok {
+			// The moved fire can fall on the next date, which the cron need
+			// not name, so its date is not checked again.
+			fire, named = moved, true
+		}
 		// restart is where the search goes on, unless the cron fires there;
 		// it is always after from.
 		var restart time.Time
 		switch {
-		case t.onDate(at):
+		case named:
 			if !t.mayHaveSkipped(from, first, next) {
-				return next, nil
+				return fire, nil
 			}
 			restart = first
 		case first.UnixNano() <= from:
@@ -267,6 +274,33 @@ func (t *cronTrigger) quartzNext(from int64) (int64, error) {
 		return next, err
 	}
 	return next, err
+}
+
+// outOfGap returns the fire go-quartz meant by at, a fire it returned, when at
+// is a wall time that a daylight saving change skips, which go-quartz put the
+// length of the gap early: a fire within that length before a change that
+// skips wall time (see beforeGap) that the cron does not name, while it names
+// the wall time the gap later, read in the offset before the change. The fire
+// it meant comes the gap later, after the change, as in Java Quartz and
+// java.time: in New York, `0 30 2 * * ?` on 2026-03-08 asks for 02:30, which
+// time.Date makes 01:30 EST, and fires at 03:30 EDT. It can fall on the next
+// date: Nuuk skips Saturday 23:00 to Sunday 00:00. East of UTC, time.Date
+// moves such a wall time forward itself.
+//
+// A cron with several fires in the skipped wall time keeps only the first, as
+// in Quartz: the search after it goes on from the wall time it moved to.
+func (t *cronTrigger) outOfGap(at time.Time) (int64, bool) {
+	change, ok := beforeGap(at)
+	if !ok || t.firesAt(at) {
+		return 0, false
+	}
+	name, before := at.Zone()
+	_, after := change.Zone()
+	moved := at.Add(time.Duration(after-before) * time.Second)
+	if !t.firesAt(moved.In(time.FixedZone(name, before))) {
+		return 0, false
+	}
+	return moved.UnixNano(), true
 }
 
 // beforeGap returns the next daylight saving change after at, in at's
