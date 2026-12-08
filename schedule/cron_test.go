@@ -145,6 +145,8 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 		{dow: "*/2", want: "*/2", days: []time.Weekday{sun, tue, thu, sat}},
 		{dow: "1-5/2", want: "2-6/2", days: []time.Weekday{mon, wed, fri}},
 		{dow: "1/2", want: "2/2", days: []time.Weekday{mon, wed, fri}},
+		{dow: "0/2", want: "1/2", days: []time.Weekday{sun, tue, thu, sat}},
+		{dow: "SUN/2", want: "SUN/2", days: []time.Weekday{sun, tue, thu, sat}},
 
 		// A step from 7 starts at the end of the week: Sunday only.
 		{dow: "7/2", want: "1", days: []time.Weekday{sun}},
