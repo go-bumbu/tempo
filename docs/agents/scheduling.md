@@ -161,9 +161,16 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   range is stored as a list: `1-7/2` becomes `2,4,6,1` (Mon, Wed, Fri, Sun).
   `SUN` at the start of a range that ends in 7 opens the week, as 0 does:
   `SUN-7` is every day, and `SUN-7/2` is stored as `1,3,5,7` (Sun, Tue, Thu,
-  Sat). A range that starts with 7 or has `SUN` at both ends, such as `7-7`,
-  `7-SUN`, `SUN-SUN` or `SUN-SUN/2`, is Sunday only. Wrapping ranges such as
-  `5-2` are refused.
+  Sat). A range from 7 to 7 or `SUN`, or with `SUN` at both ends, such as
+  `7-7`, `7-SUN`, `7-SUN/2`, `SUN-SUN` or `SUN-SUN/2`, is Sunday only.
+  Wrapping ranges such as `5-2` are refused, and so is a range from 7 to
+  another day, with or without a step, such as `7-0`, `7-5`, `7-5/2` or
+  `7-SAT`: 7 is Sunday at the end of the week, so start the range at 0.
+  Versions before this check read `7-5` as Sunday to Friday and `7-SAT` as
+  every day. A 5-field cron with such a range written straight to the store
+  (`Store.Save`, SQL) is skipped by `Start` and `Reload` as invalid, and
+  `SetEnabled` refuses it; one stored through `Create` or `Update` is in the
+  6-field form and keeps its meaning.
 - A step from a single day is not the same as a step on a range to 7: `1/2`
   is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
   Sunday.

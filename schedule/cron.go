@@ -38,6 +38,8 @@ const MaxCronYear = 2261
 // become "1-7". With a step it is expanded to day numbers, a named start
 // included: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
 // "1,3,5,7". "7-7", "7-SUN" and "SUN-SUN" stay Sunday only, with a step too.
+// A range from 7 to another day, such as "7-5" or "7-SAT", wraps around the end
+// of the week; it is left as written, and ValidateCron refuses it.
 // Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
 // the second occurrence — are passed through as-is, so a 5-field expression
 // carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2"
@@ -81,9 +83,15 @@ func translateDayOfWeek(field string) string {
 // too: "1-7/2" and "MON-7/2" both become "2,4,6,1", and "SUN-7/2" becomes
 // "1,3,5,7". When the start or step cannot be expanded, the element gets the
 // plain translation and go-quartz rejects it. A range with Sunday spelled 7 at
-// its start, or SUN at both ends, also gets the plain translation and stays
-// Sunday only: "7-7", "7-SUN", "SUN-SUN" and "SUN-SUN/2".
+// both ends, or SUN at both ends, also gets the plain translation and stays
+// Sunday only: "7-7", "7-SUN", "7-SUN/2", "SUN-SUN" and "SUN-SUN/2". A range
+// from 7 to another day wraps around the end of the week, and is passed
+// through as written for ValidateCron to refuse (see wrapsFromSeven): "7-5",
+// "7-SAT", "7-5/2".
 func translateDayPart(part string) string {
+	if wrapsFromSeven(part) {
+		return part // refused (see checkUnixDayOfWeek)
+	}
 	base, step, hasStep := strings.Cut(part, "/")
 	start, end, isRange := strings.Cut(base, "-")
 	if isRange && readsAsSeven(end) && strings.EqualFold(start, "SUN") {
@@ -117,6 +125,17 @@ func translateDayPart(part string) string {
 // "SUN-7" is every day, while "7-7", "7-SUN" and "SUN-SUN" are Sunday only.
 func isSeventhDay(s string) bool {
 	return readsAsSeven(s) || strings.EqualFold(s, "SUN")
+}
+
+// wrapsFromSeven reports whether part, one list element of a Unix day-of-week
+// field, is a range, with or without a step, that starts at a number that
+// reads as 7 and ends on a day that is not Sunday, such as "7-5" or "7-SAT".
+// 7 is Sunday at the end of the Unix week, so such a range wraps around it,
+// as "5-2" does, and is refused (see checkUnixDayOfWeek).
+func wrapsFromSeven(part string) bool {
+	base, _, _ := strings.Cut(part, "/")
+	start, end, isRange := strings.Cut(base, "-")
+	return isRange && readsAsSeven(start) && !isSeventhDay(end)
 }
 
 // readsAsSeven reports whether s is a number that reads as 7, such as 7 or 07.
@@ -170,8 +189,42 @@ func ValidateCron(expr string) error {
 	if strings.TrimSpace(expr) == "" {
 		return fmt.Errorf("schedule: %w: an expression is required", ErrInvalidCron)
 	}
-	if err := checkCron(NormalizeCron(expr)); err != nil {
+	if _, err := quartzCron(expr); err != nil {
 		return invalidCron(expr, err)
+	}
+	return nil
+}
+
+// quartzCron returns expr in the Quartz form NormalizeCron gives it, or why
+// expr cannot be used. ValidateCron runs it, and so does the Scheduler before
+// it builds a trigger, so a stored cron gets the same checks as the input of
+// Create and Update. It checks the day-of-week field of a 5-field cron as
+// written first (see checkUnixDayOfWeek), since NormalizeCron leaves an
+// element it refuses as written, and one of those is a valid Quartz element
+// with another meaning, then the Quartz form (see checkCron). The error is the
+// reason alone; the callers wrap it with ErrInvalidCron.
+func quartzCron(expr string) (string, error) {
+	if fields := strings.Fields(expr); len(fields) == 5 {
+		if err := checkUnixDayOfWeek(fields[4]); err != nil {
+			return "", err
+		}
+	}
+	normalized := NormalizeCron(expr)
+	if err := checkCron(normalized); err != nil {
+		return "", err
+	}
+	return normalized, nil
+}
+
+// checkUnixDayOfWeek reports why field, the day-of-week field of a 5-field
+// cron, cannot be used, or nil: a range from 7 to a day that is not Sunday
+// (see wrapsFromSeven). NormalizeCron leaves such a range as written, and
+// go-quartz would read it in Quartz numbering: "7-SAT" as Saturday only.
+func checkUnixDayOfWeek(field string) error {
+	for part := range strings.SplitSeq(field, ",") {
+		if wrapsFromSeven(part) {
+			return fmt.Errorf("the day-of-week range %s starts at 7, Sunday at the end of the week, so it wraps: start it at 0", part)
+		}
 	}
 	return nil
 }
@@ -183,10 +236,8 @@ func invalidCron(expr string, detail error) error {
 }
 
 // checkCron reports why expr, a cron in the Quartz form NormalizeCron returns,
-// cannot be used, or nil. ValidateCron runs it, and so does the Scheduler
-// before it builds a trigger, so a stored cron gets the same checks as the
-// input of Create and Update. The error is the reason alone; the callers wrap
-// it with ErrInvalidCron.
+// cannot be used, or nil (see quartzCron, which runs it). The error is the
+// reason alone; the callers wrap it with ErrInvalidCron.
 //
 // go-quartz parses expr first, so the checks below see a valid Quartz cron of
 // 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They

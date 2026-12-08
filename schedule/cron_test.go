@@ -61,6 +61,12 @@ func TestNormalizeCron(t *testing.T) {
 		{name: "out-of-range 14 unchanged", in: "0 3 * * 14", want: "0 0 3 * * 14"},
 		{name: "out-of-range 100 unchanged", in: "0 3 * * 100", want: "0 0 3 * * 100"},
 		{name: "out-of-range bound left untranslated, in-range bound translated", in: "0 3 * * 0-8", want: "0 0 3 * * 1-8"},
+
+		// A range from 7 to another day passes through untranslated (ValidateCron refuses it)
+		{name: "range from 7 to a number unchanged", in: "0 3 * * 7-5", want: "0 0 3 * * 7-5"},
+		{name: "range from 7 to a name unchanged", in: "0 3 * * 7-SAT", want: "0 0 3 * * 7-SAT"},
+		{name: "stepped range from 07 unchanged", in: "0 3 * * 07-5/2", want: "0 0 3 * * 07-5/2"},
+		{name: "range from 7 in a list unchanged, the rest translated", in: "0 3 * * 1,7-1", want: "0 0 3 * * 2,7-1"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,6 +122,8 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 		// Sunday spelled the same way at both ends, or 7 at the start, stays one day.
 		{dow: "7-7", want: "1-1", days: []time.Weekday{sun}},
 		{dow: "7-SUN", want: "1-SUN", days: []time.Weekday{sun}},
+		{dow: "7-SUN/2", want: "1-SUN/2", days: []time.Weekday{sun}},
+		{dow: "7-sun", want: "1-sun", days: []time.Weekday{sun}},
 		{dow: "SUN-SUN", want: "SUN-SUN", days: []time.Weekday{sun}},
 		{dow: "Sun-sun", want: "Sun-sun", days: []time.Weekday{sun}},
 		{dow: "SUN-SUN/2", want: "SUN-SUN/2", days: []time.Weekday{sun}},
@@ -237,6 +245,18 @@ func TestValidateCron(t *testing.T) {
 		for _, expr := range []string{"0 3 * * 5-2", "0 3 * * FRI-TUE"} {
 			if err := ValidateCron(expr); err == nil {
 				t.Errorf("ValidateCron(%q) = nil, want an error for a wrapping range", expr)
+			}
+		}
+	})
+
+	t.Run("rejects a range from 7 to another day", func(t *testing.T) {
+		// 7 is Sunday at the end of the Unix week, so such a range wraps.
+		for _, expr := range []string{
+			"0 3 * * 7-0", "0 3 * * 7-1", "0 3 * * 7-5", "0 3 * * 7-5/2", "0 3 * * 7-SAT",
+			"0 3 * * 7-sat/2", "0 3 * * 07-5", "0 3 * * 1,7-5",
+		} {
+			if err := ValidateCron(expr); !errors.Is(err, ErrInvalidCron) {
+				t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", expr, err)
 			}
 		}
 	})

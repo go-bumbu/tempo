@@ -297,6 +297,8 @@ func TestStartSkipsSchedulesItCannotRegister(t *testing.T) {
 		{name: "cron with a date that never exists", cron: "0 0 0 30 2 ?", wantMsg: "skipping schedule: cron is invalid"},
 		// Without the check, L-31 fires on a wrong day every month.
 		{name: "cron with an L-n day no month has", cron: "0 0 0 L-31 * ?", wantMsg: "skipping schedule: cron is invalid"},
+		// A 5-field row, written by SQL: without the check, 7-SAT fires every day.
+		{name: "5-field cron with a range from 7 to another day", cron: "0 3 * * 7-SAT", wantMsg: "skipping schedule: cron is invalid"},
 		// Without the check, go-quartz recurses until the stack overflows.
 		{name: "cron with no month that has a fifth Saturday", cron: "0 0 1 ? 2 7#5 2025,2036,2037", wantMsg: "skipping schedule: cron is invalid"},
 	}
@@ -1283,6 +1285,35 @@ func TestSetEnabled(t *testing.T) {
 			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, prev)
 		}
 	})
+}
+
+// TestSetEnabledRefusesAStoredRangeFromSeven pins that SetEnabled checks the
+// day-of-week field of a stored 5-field cron as written, as ValidateCron does.
+// go-quartz alone takes the untranslated 7-SAT, in Quartz Saturday only.
+func TestSetEnabledRefusesAStoredRangeFromSeven(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemStore()
+	// Written straight to the store, since Create refuses it.
+	prev := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 3 * * 7-SAT", Enabled: false, CreatedAt: time.Unix(1, 0)}
+	if err := st.Save(ctx, prev); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: quietLogger()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+
+	if _, err := s.SetEnabled(ctx, prev.ID, true); !errors.Is(err, ErrInvalidCron) {
+		t.Errorf("expected ErrInvalidCron, got %v", err)
+	}
+	stored, _ := st.Get(ctx, prev.ID)
+	if !reflect.DeepEqual(stored, prev) {
+		t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, prev)
+	}
 }
 
 func TestDelete(t *testing.T) {

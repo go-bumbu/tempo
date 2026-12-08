@@ -268,8 +268,8 @@ func jobKey(id uuid.UUID) *quartz.JobKey {
 // does first, since a stored cron may never have passed ValidateCron. Caller
 // must hold mu.
 func (s *Scheduler) scheduleLocked(sch Schedule) error {
-	expr := NormalizeCron(sch.Cron)
-	if err := checkCron(expr); err != nil {
+	expr, err := quartzCron(sch.Cron)
+	if err != nil {
 		return invalidCron(sch.Cron, err)
 	}
 	trigger, err := s.newTrigger(expr)
