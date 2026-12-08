@@ -245,14 +245,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
 - **Daylight saving at midnight.** In a zone whose clocks skip midnight, such
   as America/Santiago, or America/Asuncion until 2024, go-quartz gets the fires
   at that midnight wrong, and the scheduler corrects only their dates.
-  Instead of the skipped midnight, `0 0 0 * * ?` fires at 23:00 the evening
-  before. A fire whose date the cron does not name is dropped: `0 0 0 1 * ?`
-  skips a 1st whose midnight does not exist. Some crons expire for good at
-  such a change, in go-quartz too: the schedule stays `Enabled` with a nil
-  `NextFireAt` and never fires again (see "An expired schedule stays
-  enabled"). Santiago skips midnight every September (2025-09-07,
-  2026-09-06), and there any cron with more than one fire in hour 0 on that
-  day expires. `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then
+  Santiago skips midnight every September, on a Sunday (2025-09-07,
+  2026-09-06). Instead of the skipped midnight, `0 0 0 * * ?` fires at 23:00
+  the evening before, a second fire on that date after the one at its own
+  midnight: on 2025-09-06 at 00:00 and 23:00, and none on the 7th. A fire whose
+  date the cron does not name is dropped: `0 0 0 ? * SUN` in Santiago skips the
+  Sunday of the change every September, since its 23:00 fire falls on the
+  Saturday, and `0 0 0 1 * ?` skipped Asuncion's 2023-10-01 the same way. Some
+  crons expire for good at such a change, in go-quartz too: the schedule stays
+  `Enabled` with a nil `NextFireAt` and never fires again (see "An expired
+  schedule stays enabled"). In Santiago, any cron with more than one fire in
+  hour 0 on the day of the change expires. `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then
   expires. `0 * 0 7 * ?` and `* * 0 7 9 ?` expire without firing, since their
   23:00 fires fall on the 6th, a date they do not name: a running one stops
   after its last fire before the change, and from then until the change
