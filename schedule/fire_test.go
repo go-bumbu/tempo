@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/reugn/go-quartz/quartz"
@@ -283,6 +285,81 @@ func TestUpdateTakesItsOwnCopyOfParams(t *testing.T) {
 	}
 	if string(stored.Params) != `{"full":true}` {
 		t.Errorf("the stored params saw the caller's mutation: %s", stored.Params)
+	}
+}
+
+// lateTrigger models a scheduler held past a fire, as by a GC pause, load or a
+// host sleep: when go-quartz first asks, at registration, its first fire is
+// already late in the past. Later fires come every after the one before;
+// with every zero there are none.
+type lateTrigger struct {
+	late, every time.Duration
+	asked       atomic.Bool
+}
+
+func (t *lateTrigger) NextFireTime(prev int64) (int64, error) {
+	if !t.asked.Swap(true) {
+		return prev - t.late.Nanoseconds(), nil
+	}
+	if t.every == 0 {
+		return 0, quartz.ErrTriggerExpired
+	}
+	return prev + t.every.Nanoseconds(), nil
+}
+
+func (t *lateTrigger) Description() string { return "late" }
+
+// TestLateFires pins Cfg.MisfireThreshold: a fire that starts up to that late
+// runs, with the fires due after it, and a later one is skipped.
+func TestLateFires(t *testing.T) {
+	tests := []struct {
+		name      string
+		threshold time.Duration
+		late      time.Duration
+		every     time.Duration
+		want      int
+	}{
+		{name: "the default runs a fire 500ms late", late: 500 * time.Millisecond, want: 1},
+		{name: "the default runs a fire 59s late", late: 59 * time.Second, want: 1},
+		{name: "the default skips a fire 61s late", late: 61 * time.Second, want: 0},
+		{name: "a set threshold skips a later fire", threshold: 100 * time.Millisecond, late: 500 * time.Millisecond, want: 0},
+		{name: "a set threshold runs a fire within it", threshold: time.Second, late: 500 * time.Millisecond, want: 1},
+		{name: "the fires due after a late one run too", late: 35 * time.Second, every: 10 * time.Second, want: 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				enq := &fakeEnqueuer{}
+				s, err := New(Cfg{Store: NewMemStore(), Enqueuer: enq, Logger: quietLogger(), MisfireThreshold: tc.threshold})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				s.newTrigger = func(string) (quartz.Trigger, error) {
+					return &lateTrigger{late: tc.late, every: tc.every}, nil
+				}
+				if err := s.Start(ctx); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if _, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "0 2 * * *", Enabled: true}); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				synctest.Wait() // the late fires have run; the next one, if any, is due later
+				if got := len(enq.snapshot()); got != tc.want {
+					t.Errorf("got %d fires, want %d", got, tc.want)
+				}
+				if err := s.ShutDown(ctx); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestNewRefusesANegativeMisfireThreshold(t *testing.T) {
+	_, err := New(Cfg{Store: NewMemStore(), Enqueuer: &fakeEnqueuer{}, MisfireThreshold: -time.Second})
+	if err == nil {
+		t.Error("expected an error for a negative MisfireThreshold")
 	}
 }
 

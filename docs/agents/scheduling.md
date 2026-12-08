@@ -16,6 +16,7 @@ sched, err := schedule.New(schedule.Cfg{
 	Enqueuer: runner, // *tempo.QueueRunner satisfies schedule.Enqueuer
 	Location: loc,    // one time zone for every schedule; nil is time.Local
 	Logger:   logger, // fire, skip and failure messages; nil is slog.Default()
+	// MisfireThreshold: how late a fire may start and still run; 0 is one minute
 })
 if err != nil {
 	return err
@@ -227,7 +228,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `time.LoadLocation("Europe/Zurich")`.
 - **Missed fires are not replayed.** Fires due while the process was down, or
   before `Start`, are skipped; the next fire is computed from now. For catch-up,
-  check at startup when the task last ran and call `Trigger`.
+  check at startup when the task last ran and call `Trigger`. A fire that starts
+  late in a running scheduler, held by a GC pause, load or a host sleep, still
+  runs when it is at most `Cfg.MisfireThreshold` late, one minute by default.
+  The fires due after it, up to now, then run one after another: with the
+  default, `*/10 * * * * ?` held for 35 seconds fires 4 times at once. A fire
+  later than the threshold is skipped, and so are the fires after it; the next
+  fire is computed from now. A negative threshold is refused by `New`.
 - **A fire does not wait for the previous run.** Each fire enqueues a new task,
   even while the last one is still waiting or running. To avoid overlapping
   runs, register the task with `WithMaxParallelism(1)` (fires queue behind the

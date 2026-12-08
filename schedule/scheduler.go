@@ -27,7 +27,17 @@ type Cfg struct {
 	// Location is the timezone cron expressions are evaluated in, server-wide.
 	// Nil uses time.Local.
 	Location *time.Location
+	// MisfireThreshold is how late a fire may start and still run, as when a
+	// GC pause, load or a host sleep holds the scheduler past a fire's time.
+	// A fire later than that is skipped, and the next one computed from now.
+	// The fires due after a late one, up to now, run too, one after another:
+	// with the default, a cron that fires every 10 seconds, held 35 seconds,
+	// fires 4 times at once. Zero uses one minute; it must not be negative.
+	MisfireThreshold time.Duration
 }
+
+// defaultMisfireThreshold is the MisfireThreshold a zero Cfg gets.
+const defaultMisfireThreshold = time.Minute
 
 // Scheduler fires tempo tasks on a cron timetable. It owns the write path: a
 // Create, Update, SetEnabled or Delete both persists the change and updates the
@@ -77,7 +87,14 @@ func New(cfg Cfg) (*Scheduler, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	qs, err := quartz.NewStdScheduler()
+	misfire := cfg.MisfireThreshold
+	switch {
+	case misfire < 0:
+		return nil, errors.New("schedule: misfire threshold must not be negative")
+	case misfire == 0:
+		misfire = defaultMisfireThreshold
+	}
+	qs, err := quartz.NewStdScheduler(quartz.WithOutdatedThreshold(misfire))
 	if err != nil {
 		return nil, fmt.Errorf("schedule: create quartz scheduler: %w", err)
 	}
