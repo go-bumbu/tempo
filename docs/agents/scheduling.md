@@ -217,12 +217,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   the stack overflows, which crashes the process. Without a year field, or
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
-- A schedule fires on its cron's dates only, except for the L, LW and `#` day
-  fields at a midnight daylight saving change (see Limits). go-quartz computes from now the
-  first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
-  `Reload`) or after a fire the scheduler missed, as after the host slept. From
-  a time that is not one of the cron's dates it rolls a day the month lacks
-  into the next month: alone, it would fire `0 0 0 31 * ?`
+- A schedule fires on its cron's dates only, except for a fire that a
+  daylight saving gap moves past midnight (see "Daylight saving changes").
+  go-quartz computes from now the first fire after a registration (`Create`,
+  `Update`, `SetEnabled`, `Start`, `Reload`) or after a fire the scheduler
+  missed, as after the host slept. From a time that is not one of the cron's
+  dates it rolls a day the month lacks into the next month: alone, it would
+  fire `0 0 0 31 * ?`
   registered on 2027-02-10 on 2027-03-03, and `0 0 0 29 2 ?` registered in
   December 2026 on 2027-03-01. The scheduler checks the date of every fire
   go-quartz computes against the cron's year, month, day-of-month and
@@ -257,15 +258,56 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
   checked: alone, it would fire `0 0 * L * ?` on 2026-10-01 after 23:00 on
   2026-09-30. The scheduler asks go-quartz for hours `0-23` instead, so this
-  cron fires on 2026-10-31. The time of day is go-quartz's, which moves a
-  fire out of an hour that daylight saving skips:
-  `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
+  cron fires on 2026-10-31. For the fires at a daylight saving change, see
+  "Daylight saving changes".
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
   the same way before it registers it, so `Start`, `Reload` and `SetEnabled`
   skip or refuse a stored one that fails. Every refusal wraps
   `schedule.ErrInvalidCron`, and its message says why.
   `schedule.NormalizeCron(expr)` returns the stored form.
+
+## Daylight saving changes
+
+A cron names wall times in `Cfg.Location`. Across a daylight saving change the
+scheduler goes on in wall time, as Java Quartz does:
+
+- **A fire in a skipped hour moves forward by the gap.** `0 30 2 * * ?` fires
+  at 03:30 on the day clocks go forward, in Europe/Zurich (2027-03-28) and in
+  America/New_York (03:30 EDT on 2026-03-08), and at 02:30 again the next
+  day. Where the gap is at midnight, the fire moves to 01:00 on its own date:
+  America/Santiago skips midnight on Sunday 2025-09-07, and `0 0 0 * * ?`,
+  `0 0 0 ? * SUN` and `0 0 0 ? * 1#1` all fire that day at 01:00. A fire late
+  in the evening can move onto the next date: America/Nuuk skipped Saturday
+  23:00 to Sunday 00:00 on 2024-03-30, so `0 30 23 ? * SAT` fired on Sunday
+  2024-03-31 at 00:30.
+- **Only the first fire in a skipped hour is kept**, as in Quartz: the search
+  after it goes on from the wall time it moved to. `0 0,30 2 * * ?` in
+  Europe/Berlin fires at 03:00 on 2026-03-29 and loses 02:30. Africa/Cairo
+  and Asia/Beirut skip midnight, so `0 0,30 0 * * ?` fires at 01:00 on the
+  day of the change (Cairo 2026-04-24, Beirut 2026-03-29) and loses 00:30.
+  A fire that moves onto a time the cron also names fires once:
+  `0 30 2,3 * * ?` in New York fires once at 03:30 EDT on 2026-03-08. A cron
+  that fires every few minutes goes on after the gap: `*/5 * * * *` in New
+  York fires at 01:55 EST, then at 03:00 EDT.
+- **A repeated hour fires once, in its first pass**, east and west of UTC: the
+  wall clock never goes back. `*/5 * * * *` in New York fires at 01:55 EDT on
+  2026-11-01, then at 02:00 EST, and not through 01:00-01:55 EST again.
+  `0 30 2 * * ?` in Berlin fires at 02:30 CEST on 2026-10-25, not at 02:30
+  CET. The days of `nW` and `LW` follow the same rule: `0 30 23 31W 10 ?` in
+  Cairo fired at 23:30 EEST on Thursday 2024-10-31, the first pass.
+- **A search that starts inside a change resumes on the wall clock.** A cron
+  registered, or a next fire computed after a missed one, in the hour before
+  a gap or in the second pass of a repeated hour goes on from the wall time
+  then: `0 0 2 * * ?` registered in New York at 01:30 EST on 2026-03-08 fires
+  at 03:00 EDT that day, and `*/5 * * * *` registered at 01:00 EST on
+  2026-11-01, in the second pass, fires at 01:05 EST.
+- **A cron does not expire at a change.** A running schedule goes on across
+  it, and `Create`, `Update` and `SetEnabled` accept a cron just before one:
+  `*/5 * * * *` created in New York at 01:55 EST on 2026-03-08 fires at
+  03:00 EDT, and `0 0,30 * * * ?` in Santiago fires at 23:30 on 2025-09-06,
+  then at 01:00 and 01:30 on the 7th. A cron with no date left still expires
+  (see "An expired schedule stays enabled").
 
 ## Limits
 
@@ -313,44 +355,10 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   after `schedule.MaxCronYear`, 2261, or at or before the fire it follows, the
   cron has expired. Every schedule, a `*` year included, stops after its last
   fire in 2261, and an open year step such as `2027/300` stops after 2027.
-- **Daylight saving at midnight.** In a zone whose clocks skip midnight, such
-  as America/Santiago, or America/Asuncion until 2024, go-quartz gets the fires
-  at that midnight wrong, and the scheduler corrects only their dates.
-  Santiago skips midnight every September, on a Sunday (2025-09-07,
-  2026-09-06). Instead of the skipped midnight, `0 0 0 * * ?` fires at 23:00
-  the evening before, a second fire on that date after the one at its own
-  midnight: on 2025-09-06 at 00:00 and 23:00, and none on the 7th. A fire whose
-  date the cron does not name is dropped, unless its day field uses `L`, `LW`
-  or `#`: `0 0 0 ? * SUN` in Santiago skips the Sunday of the change every
-  September, since its 23:00 fire falls on the Saturday, and `0 0 0 1 * ?`
-  skipped Asuncion's 2023-10-01 the same way. The scheduler does not check the
-  day of a day field using `L`, `LW` or `#` (see "The days of `L`, `LW` and
-  `#` are go-quartz's"), so it keeps such a fire on the wrong date: in Santiago,
-  `0 0 0 ? * 1#1` and `0 0 * ? * 1#1` fire on Saturday 2025-09-06 at 23:00,
-  a date they do not name, and `0 0 0 ? * 1#1` has no fire on Sunday the 7th.
-  Some crons with a fire in hour 0 expire at such a change, in go-quartz too: a
-  running schedule stops after its last fire before the change and stays
-  `Enabled` with a nil `NextFireAt` (see "An expired schedule stays enabled").
-  A restart or `Reload` after the change registers it again, and it fires as
-  before; so does an `Update`, or `SetEnabled` turning it off and on again
-  (setting `true` on an enabled schedule changes nothing). Registering such a
-  cron between that last fire and the change fails the same way: `Create`,
-  `Update` and `SetEnabled` refuse it with `ErrCronExpired`, and `Start` and
-  `Reload` skip it with the warning. For example, in Santiago,
-  `0 0,30 0 * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires until
-  the next registration. A cron that runs every so many minutes has fires in
-  hour 0 too:
-  `0 0,30 * * * ?` fires at 23:00 and 23:30 on 2025-09-06, then expires, while
-  `0 0 * * * ?` goes on at 01:00 on the 7th. To keep it running, give the hour
-  field as `1-23`, as in `0 0,30 1-23 * * ?`, and give up its 00:xx fires. At
-  Asuncion's change of 2023-10-01, even `0 0 0 * * ?` expired after its 23:00
-  fire. In such a zone, schedule at 01:00 or later.
 - **The days of `L`, `LW` and `#` are go-quartz's.** For a day field using
   them (`L`, `L-2`, `LW`, `6L`, `6#3`), the scheduler checks only the month
   and year of a fire, not its day, so a go-quartz bug in those days is not
-  caught, nor is a fire that daylight saving moves off its date (see
-  "Daylight saving at midnight"). It corrects the three it knows (see Cron
-  expressions): it asks go-quartz for every d of `d#5` and keeps those from
+  caught. It corrects the three it knows (see Cron expressions): it asks go-quartz for every d of `d#5` and keeps those from
   the 29th on, it takes the fires of an `LW` day after a time on it from the
   cron with day of month `*`, and it asks for an hour field of `*` or `?` as
   `0-23`. The W day of `nW`, as `15W`, is not go-quartz's: the scheduler

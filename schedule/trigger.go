@@ -41,9 +41,13 @@ import (
 //
 // go-quartz builds each fire with time.Date, which resolves a wall time that a
 // daylight saving change skips or repeats to one instant or the other, a
-// different one each side of UTC. Near a change, cronTrigger asks go-quartz
-// again in a zone with the fixed offset of the time searched from, which goes
-// on in wall time (see quartzNext).
+// different one each side of UTC, so go-quartz fires early or late there, or
+// reports expired. Near a change, cronTrigger asks go-quartz again in a zone
+// with the fixed offset of the time searched from, which goes on in wall time
+// (see quartzNext): a fire in a skipped hour comes the length of the gap
+// later, and only the first of several in that hour fires; a repeated hour
+// fires once, in its first pass, unless the search starts in its second pass,
+// east and west of UTC. A cron does not expire at a change.
 //
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
@@ -185,10 +189,11 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // its year, month, day of the month and day of the week, at the wall time
 // go-quartz fires. The time of day is go-quartz's. A fire at a wall time that
 // daylight saving skips comes the length of the gap later, on whatever date
-// that is, and its date is checked at the wall time skipped. When the cron
-// names the date but go-quartz may have skipped named days of the week before
-// it (see mayHaveSkipped), the search goes on from the first instant of the
-// fire's month, which fires itself when the cron names it.
+// that is, and its date is checked at the wall time skipped. A wall time that
+// daylight saving repeats fires in its first pass. When the cron names the
+// date but go-quartz may have skipped named days of the week before it (see
+// mayHaveSkipped), the search goes on from the first instant of the fire's
+// month, which fires itself when the cron names it.
 //
 // When the cron does not name the date, go-quartz rolled a day the month lacks
 // into this month, and skipped what came before in it, such as the 1st of
@@ -204,7 +209,9 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // fire left, when go-quartz returns a time at or before the one it searched
 // from, which is a fire time that wrapped, or one in a year after MaxCronYear,
 // past which fire times wrap. Every search starts later than the one before,
-// so the year limit ends the search.
+// so the year limit ends the search. A daylight saving change does not end it:
+// where go-quartz reports expired or goes back near one, quartzNext searches
+// on in wall time.
 //
 // Before all that, for a cron whose day-of-month field is LW, it returns the
 // fire after the time searched from on the same day, when that day is the
@@ -274,12 +281,11 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // search after it goes on from the wall time it moved to. A repeated wall time
 // fires once, in its first pass, as the wall clock never goes back: the search
 // after the first pass goes on from its end. A search from the second pass
-// fires in that pass. The fixed offset
-// gives the right instant for every wall time before the next change and for
-// the wall times it skips, before limit (see fixedOffsetLimit); for a later
-// fire, quartzNext takes go-quartz's in loc, which time.Date gets right. A
-// cron with no fire left still expires: NextFireTime refuses a fire at or
-// before from.
+// fires in that pass. The fixed offset gives the right instant for every wall
+// time before the next change and for the wall times it skips, before limit
+// (see fixedOffsetLimit); for a later fire, quartzNext takes go-quartz's in
+// loc, which time.Date gets right. A cron with no fire left still expires:
+// NextFireTime refuses a fire at or before from.
 func (t *cronTrigger) quartzNext(q goQuartzCron, from int64) (time.Time, error) {
 	next, err := q.NextFireTime(from)
 	at := time.Unix(0, from).In(t.loc)
@@ -370,11 +376,11 @@ func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bo
 // field is nW: the first fire of the cron with day of month `*` (everyDay, in
 // wall time near a daylight saving change, see quartzNext) after from on a W
 // day (see nearestWeekday) of a month and year the cron names. go-quartz gets
-// the W day wrong: when it enters a month from one the
-// cron does not name and the W day of that month is the 1st, it skips the
-// month, and on a W day that is not the nth, as Friday the 14th for 15W, it
-// skips the rest of the day. It returns quartz.ErrTriggerExpired when no W day
-// up to MaxCronYear has a fire after from.
+// the W day wrong: when it enters a month from one the cron does not name and
+// the W day of that month is the 1st, it skips the month, and on a W day that
+// is not the nth, as Friday the 14th for 15W, it skips the rest of the day. It
+// returns quartz.ErrTriggerExpired when no W day up to MaxCronYear has a fire
+// after from.
 func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
 	at := time.Unix(0, from).In(t.loc)
 	// month only counts months, so it is in UTC, which has no daylight saving.
@@ -470,8 +476,9 @@ func sameDate(a, b time.Time) bool {
 
 // dayAfter returns the first instant of the day after the date of at, in at's
 // location, which is always after at. When daylight saving skips that
-// midnight, time.Date moves it back onto the date of at, so the day starts at
-// the change instead: the end of the zone in effect before it.
+// midnight west of UTC, time.Date moves it back onto the date of at, so the
+// day starts at the change instead: the end of the zone in effect before it.
+// East of UTC, time.Date gives the change itself.
 func dayAfter(at time.Time) time.Time {
 	day := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, 0, at.Location())
 	if day.Day() == at.Day() {
