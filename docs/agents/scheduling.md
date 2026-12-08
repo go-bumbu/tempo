@@ -321,7 +321,8 @@ scheduler goes on in wall time, as Java Quartz does:
   zone, which in a container is often UTC. When your users' wall clock is not
   the server's, set `Location` explicitly, for example from
   `time.LoadLocation("Europe/Zurich")`.
-- **Missed fires are not replayed.** Fires due while the process was down, or
+- **Fires missed while stopped, or later than `MisfireThreshold`, are
+  dropped.** Fires due while the process was down, or
   before `Start`, are skipped; the next fire is computed from now. For catch-up,
   check at startup when the task last ran and call `Trigger`. A fire that starts
   late in a running scheduler, held by a GC pause, load or a host sleep, still
