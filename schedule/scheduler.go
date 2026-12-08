@@ -260,7 +260,7 @@ func (s *Scheduler) scheduleLocked(sch Schedule) error {
 		if errors.Is(err, quartz.ErrCronParse) {
 			return invalidCron(sch.Cron, err)
 		}
-		return fmt.Errorf("schedule: invalid cron expression %q: %w", sch.Cron, err)
+		return fmt.Errorf("schedule: build trigger for cron %q: %w", sch.Cron, err)
 	}
 	job := &enqueueJob{
 		schedID:  sch.ID,

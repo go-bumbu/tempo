@@ -439,6 +439,9 @@ func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
 		cron       string
 		newTrigger func(expr string) (quartz.Trigger, error)
 		wantMsg    string
+		// notInvalid marks a failure that is not an invalid cron: its error
+		// must neither wrap ErrInvalidCron nor read like one.
+		notInvalid bool
 	}{
 		{
 			name:       "expired cron",
@@ -478,7 +481,8 @@ func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
 			newTrigger: func(string) (quartz.Trigger, error) {
 				return nil, errors.New("trigger boom")
 			},
-			wantMsg: "skipping schedule",
+			wantMsg:    "skipping schedule",
+			notInvalid: true,
 		},
 	}
 	for _, tc := range tests {
@@ -500,6 +504,20 @@ func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
 			want := `level=WARN msg="` + tc.wantMsg + `" component=tempo/schedule scheduleId=` + sch.ID.String()
 			if !strings.Contains(buf.String(), want) {
 				t.Errorf("expected a line containing\n%s\ngot:\n%s", want, buf.String())
+			}
+			if tc.notInvalid {
+				s.mu.Lock()
+				err := s.scheduleLocked(sch)
+				s.mu.Unlock()
+				if err == nil {
+					t.Fatal("expected the registration to fail")
+				}
+				if errors.Is(err, ErrInvalidCron) {
+					t.Errorf("expected an error that does not wrap ErrInvalidCron, got %v", err)
+				}
+				if strings.Contains(err.Error(), "invalid cron") {
+					t.Errorf("expected a message that does not read as an invalid cron, got %q", err)
+				}
 			}
 		})
 	}
