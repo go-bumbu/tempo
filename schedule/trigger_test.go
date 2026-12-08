@@ -661,6 +661,27 @@ func TestTriggerSearchesOnFromAWrongFireInTheSameMonth(t *testing.T) {
 	checkFires(t, tr, fireCase{from: from, want: []time.Time{right}})
 }
 
+// TestTriggerFindsTheFirstFireOfAWDayInFewSearches pins that the search for a
+// W day's first fire starts at the instant before that day, not earlier: from
+// noon the day before, an every-second cron would ask go-quartz once for each
+// second of that afternoon, 43,200 times.
+func TestTriggerFindsTheFirstFireOfAWDayInFewSearches(t *testing.T) {
+	tr, err := newCronTrigger("* * * 15W * ?", time.UTC)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	everyDay, calls := tr.everyDay.Trigger, 0
+	tr.everyDay.Trigger = triggerFunc(func(prev int64) (int64, error) {
+		calls++
+		return everyDay.NextFireTime(prev)
+	})
+	// Saturday 15 August 2026: Friday the 14th.
+	checkFires(t, tr, fireCase{from: utc(2026, 8, 1, 0, 0), want: []time.Time{utc(2026, 8, 14, 0, 0)}})
+	if calls > 2 {
+		t.Errorf("expected at most 2 searches of the cron with day of month `*`, got %d", calls)
+	}
+}
+
 // TestTriggerSearchesPastAMidnightDaylightSavingSkips pins that a cron fires
 // again after a change that skips its midnight. America/Santiago skips
 // midnight on 2025-09-07: go-quartz moves the fires of hour 0 on the 7th to
