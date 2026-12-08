@@ -290,6 +290,84 @@ func TestTriggerFiresOnTheFifthWeekday(t *testing.T) {
 	}
 }
 
+// TestTriggerFiresLaterOnTheWeekdayOfAWDay pins that the trigger New builds
+// keeps the fires of a W day of the month after a time on that day. go-quartz
+// skips the rest of the day to the next month, unless the weekday is the day
+// the cron names: 15W, LW.
+func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
+	tests := []fireCase{
+		{
+			// Saturday the 15th: Friday the 14th. go-quartz: 2026-09-15.
+			name: "15W from its morning",
+			cron: "0 0 17 15W * ?",
+			from: utc(2026, 8, 14, 9, 0),
+			want: []time.Time{utc(2026, 8, 14, 17, 0), utc(2026, 9, 15, 17, 0)},
+		},
+		{
+			// go-quartz: 2026-09-15 09:00 after the first fire on the 14th.
+			name: "15W twice a day",
+			cron: "0 0 9,17 15W * ?",
+			from: utc(2026, 8, 13, 0, 0),
+			want: []time.Time{utc(2026, 8, 14, 9, 0), utc(2026, 8, 14, 17, 0), utc(2026, 9, 15, 9, 0)},
+		},
+		{
+			// Saturday the 1st: Monday the 3rd.
+			name: "1W from its morning",
+			cron: "0 0 17 1W * ?",
+			from: utc(2026, 8, 3, 9, 0),
+			want: []time.Time{utc(2026, 8, 3, 17, 0)},
+		},
+		{
+			// 31W is the last day in a 30-day month; Sunday 31 May: Friday the 29th.
+			name: "31W from its morning",
+			cron: "0 0 17 31W * ?",
+			from: utc(2026, 4, 30, 9, 0),
+			want: []time.Time{utc(2026, 4, 30, 17, 0), utc(2026, 5, 29, 17, 0)},
+		},
+		{
+			// Monday the 31st. go-quartz: 2026-09-30 09:00 after 09:00 on the 31st.
+			name: "LW twice a day",
+			cron: "0 0 9,17 LW * ?",
+			from: utc(2026, 8, 30, 0, 0),
+			want: []time.Time{utc(2026, 8, 31, 9, 0), utc(2026, 8, 31, 17, 0)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
+// TestTrigger2WSkipsAMonthItEntersFromOneTheCronDoesNotName pins a go-quartz
+// bug the trigger does not catch, listed in Limits: when go-quartz enters a
+// month the cron names from one it does not, and finds that 2W in it is Friday
+// the 1st, it skips the month. After the month field wraps, it looks in the
+// year it left. Catching it would take computing the weekday itself.
+func TestTrigger2WSkipsAMonthItEntersFromOneTheCronDoesNotName(t *testing.T) {
+	tests := []fireCase{
+		{
+			// Saturday 2 May 2026: Friday the 1st, skipped.
+			name: "Friday the 1st",
+			cron: "0 0 17 2W 5 ?",
+			from: utc(2026, 4, 20, 0, 0),
+			want: []time.Time{utc(2027, 5, 3, 17, 0)},
+		},
+		{
+			// Saturday 2 February 2030: go-quartz skips Monday 3 February 2031.
+			name: "the same month in the year it left",
+			cron: "0 0 17 2W 2 ?",
+			from: utc(2030, 7, 1, 0, 0),
+			want: []time.Time{utc(2032, 2, 2, 17, 0)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
 // triggerFunc is a quartz.Trigger that returns the fires of a func.
 type triggerFunc func(prev int64) (int64, error)
 

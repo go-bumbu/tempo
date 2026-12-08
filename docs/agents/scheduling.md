@@ -217,7 +217,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   month but keeps the day of the month it reached, so alone it would fire
   `0 0 12 ? * 1#5` on 2027-01-31 after 2026-09-30, skipping 2026-11-29. The
   scheduler asks go-quartz for every d instead and keeps those from the 29th
-  on, so this cron fires on 2026-11-29. The time of day is
+  on, so this cron fires on 2026-11-29. On a W day that is not the day of
+  the month the cron names, as Friday the 14th for `15W`, go-quartz skips the
+  rest of the day: alone, it would fire `0 0 9,17 15W * ?` at 09:00 on
+  2026-08-14, then on 2026-09-15. The scheduler takes the fires of a W day
+  after a time on it from the cron with day of month `*`, so this cron also
+  fires at 17:00 on the 14th (see Limits for a `2W` case it misses). The
+  time of day is
   go-quartz's, which moves a fire out of an hour that daylight saving skips:
   `0 30 2 * * ?` in Europe/Zurich fires at 03:30 on the day clocks go forward.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
@@ -305,7 +311,18 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `15W`, `LW`, `6L`, `6#3`) is not checked against the fire date, so its fires
   are go-quartz's as computed; a go-quartz bug in them is not caught. `d#5`
   is the exception: the scheduler finds its fires among go-quartz's fires on
-  every d (see Cron expressions).
+  every d. So are the fires of a W day after a time on it, which the
+  scheduler takes from the cron with day of month `*` (see Cron
+  expressions).
+- **`2W` can skip a month.** When go-quartz reaches a month the cron names
+  from a month or year it does not name, and `2W` in that month is Friday the
+  1st (the 2nd is a Saturday), it skips the month. When the month it reaches
+  is in the next year, it looks at that month in the year it left.
+  `0 0 17 2W 5 ?` fires on 2027-05-03 after 2026-04-20, skipping Friday
+  2026-05-01, and `0 0 17 2W 2 ?` fires on 2032-02-02 after 2030-07-01,
+  skipping Monday 2031-02-03, since 2 February 2030 is a Saturday. The
+  scheduler would have to compute the weekday itself to catch this. A `2W`
+  cron with month field `*` is not affected, nor is any other W day.
 - **`NextFireAt` is nil before `Start`.** No job is registered until `Start`,
   so `List` and `Get` called before it return a nil `NextFireAt` for every
   schedule, enabled or not.

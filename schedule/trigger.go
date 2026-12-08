@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,11 @@ type cronTrigger struct {
 	// fifth is set for a cron whose day-of-week field is d#5. go-quartz gets
 	// d#5 wrong, so quartz is built from the cron with d in its place, and
 	// onDate takes only days from the 29th on: the fifth d of a month.
-	fifth       bool
+	fifth bool
+	// everyDay is set for a cron whose day-of-month field uses W: go-quartz's
+	// CronTrigger for the cron with day of month `*`, which supplies the fires
+	// of a W day after a time on it (see laterOnWDay).
+	everyDay    quartz.Trigger
 	description string // go-quartz's description of the cron as written
 }
 
@@ -82,6 +87,13 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 		}
 		t.fifth = true
 	}
+	if strings.Contains(tokens[3], "W") {
+		daily := slices.Clone(tokens)
+		daily[3] = "*"
+		if t.everyDay, err = quartz.NewCronTriggerWithLoc(strings.Join(daily, " "), loc); err != nil {
+			return nil, err
+		}
+	}
 	for i, token := range tokens {
 		c := cronFields[i]
 		if token == "*" || token == "?" || strings.ContainsAny(token, c.skip) {
@@ -123,10 +135,17 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // from, which is a fire time that wrapped, or one in a year after MaxCronYear,
 // past which fire times wrap. Every search starts later than the one before,
 // so the year limit ends the search.
+//
+// Before all that, for a cron whose day-of-month field uses W, it returns the
+// fire after the time searched from on the same day, when that day is the
+// cron's W day and go-quartz missed the fire (see laterOnWDay).
 func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 	from := prev
 	for {
 		next, err := t.quartz.NextFireTime(from)
+		if later, ok := t.laterOnWDay(from, next, err); ok {
+			return later, nil
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -170,6 +189,41 @@ func (t *cronTrigger) NextFireTime(prev int64) (int64, error) {
 // firesAt take the 1st.
 func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bool {
 	return t.fields[5] != nil && from < first.UnixNano() && first.UnixNano() < next
+}
+
+// laterOnWDay returns the first fire after from on from's date, for a cron
+// whose day-of-month field uses W, when that date is its W day and go-quartz's
+// fire after from, next, or its error err, is not on that date. go-quartz
+// counts a day as the cron's only when it is the day of the month the cron
+// names, 15 of 15W, so on a W day that is another, as Friday the 14th for 15W,
+// it moves on to the next month. It finds the W day from the day before, so
+// the cron's first fire after noon that day tells whether from's date is the W
+// day; the cron with day of month `*` then gives the fire after from on it.
+func (t *cronTrigger) laterOnWDay(from, next int64, err error) (int64, bool) {
+	if t.everyDay == nil {
+		return 0, false
+	}
+	day := time.Unix(0, from).In(t.loc)
+	if err == nil && sameDate(time.Unix(0, next).In(t.loc), day) {
+		return 0, false
+	}
+	noonBefore := time.Date(day.Year(), day.Month(), day.Day()-1, 12, 0, 0, 0, t.loc)
+	wDay, err := t.quartz.NextFireTime(noonBefore.UnixNano())
+	if err != nil || !sameDate(time.Unix(0, wDay).In(t.loc), day) {
+		return 0, false
+	}
+	later, err := t.everyDay.NextFireTime(from)
+	if err != nil || later <= from || !sameDate(time.Unix(0, later).In(t.loc), day) {
+		return 0, false
+	}
+	return later, true
+}
+
+// sameDate reports whether a and b, in one location, fall on the same date.
+func sameDate(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }
 
 // dayAfter returns the first instant of the day after the date of at, in at's
