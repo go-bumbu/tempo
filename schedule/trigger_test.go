@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-	_ "time/tzdata" // Europe/Zurich and America/Santiago, wherever the tests run
+	_ "time/tzdata" // the time zones the tests load, wherever they run
 
 	"github.com/reugn/go-quartz/quartz"
 )
@@ -358,6 +358,55 @@ func TestTriggerFiresLaterOnTheWeekdayOfAWDay(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkFires(t, builtTrigger(t, tc.cron, time.UTC), tc)
+		})
+	}
+}
+
+// TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight pins that
+// the trigger New builds fires hour 0 of an nW day whose clocks fall back at
+// midnight once, at the 00:00 go-quartz fires for a day of month `*`: the
+// second, after the change.
+func TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight(t *testing.T) {
+	eest := time.FixedZone("EEST", 3*60*60) // the zone before the change
+	eet := time.FixedZone("EET", 2*60*60)   // the zone after it
+	tests := []struct {
+		fireCase
+		zone string
+	}{
+		{fireCase{
+			// Friday 29 October 2021: 01:00 EEST falls back to 00:00 EET.
+			name: "hour 0 in Amman",
+			cron: "0 0 0 29W 10 ?",
+			from: time.Date(2021, 10, 1, 0, 0, 0, 0, eest),
+			want: []time.Time{time.Date(2021, 10, 29, 0, 0, 0, 0, eet), time.Date(2022, 10, 28, 0, 0, 0, 0, eest)},
+		}, "Asia/Amman"},
+		{fireCase{
+			name: "hours 0 and 12 in Amman",
+			cron: "0 0 0,12 29W 10 ?",
+			from: time.Date(2021, 10, 1, 0, 0, 0, 0, eest),
+			want: []time.Time{
+				time.Date(2021, 10, 29, 0, 0, 0, 0, eet), time.Date(2021, 10, 29, 12, 0, 0, 0, eet),
+				time.Date(2022, 10, 28, 0, 0, 0, 0, eest),
+			},
+		}, "Asia/Amman"},
+		{fireCase{
+			// Friday 23 October 2015: 01:00 EEST falls back to 00:00 EET.
+			name: "hours 0 and 12 in Gaza",
+			cron: "0 0 0,12 23W 10 ?",
+			from: time.Date(2015, 10, 1, 0, 0, 0, 0, eest),
+			want: []time.Time{
+				time.Date(2015, 10, 23, 0, 0, 0, 0, eet), time.Date(2015, 10, 23, 12, 0, 0, 0, eet),
+				time.Date(2016, 10, 24, 0, 0, 0, 0, eest),
+			},
+		}, "Asia/Gaza"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			checkFires(t, builtTrigger(t, tc.cron, loc), tc.fireCase)
 		})
 	}
 }

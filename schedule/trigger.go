@@ -256,12 +256,25 @@ func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
 			continue
 		}
 		wDay := time.Date(month.Year(), month.Month(), nearestWeekday(month.Year(), month.Month(), t.nearest), 12, 0, 0, 0, t.loc)
-		// The search starts at the last instant before the W day, or at from
-		// when that is later: in the W day, or after it.
-		start := max(dayAfter(wDay.AddDate(0, 0, -1)).UnixNano()-1, from)
-		next, err := t.everyDay.NextFireTime(start)
-		if err == nil && next > from && sameDate(time.Unix(0, next).In(t.loc), wDay) {
-			return next, nil
+		// The search starts at noon the day before, or at from when that is
+		// later, and steps over the fires before the W day. It does not start
+		// at the instant before the W day's midnight: where clocks fall back
+		// then, time.Date gives the second midnight, and the instant before it
+		// is in the first pass of hour 0, after which go-quartz finds hour 0
+		// on the next day.
+		for start := max(wDay.AddDate(0, 0, -1).UnixNano(), from); ; {
+			next, err := t.everyDay.NextFireTime(start)
+			if err != nil || next <= start {
+				break
+			}
+			at := time.Unix(0, next).In(t.loc)
+			if sameDate(at, wDay) {
+				return next, nil
+			}
+			if at.After(wDay) {
+				break
+			}
+			start = next
 		}
 	}
 	return 0, quartz.ErrTriggerExpired
