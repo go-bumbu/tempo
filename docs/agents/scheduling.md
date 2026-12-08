@@ -82,6 +82,13 @@ it held before. The error also matches `quartz.ErrTriggerExpired`, but match
 checks syntax only and accepts such a cron, and a disabled schedule may store
 one.
 
+When `Update`, `SetEnabled` or `Delete` fails after it changed the job, it puts
+the previous schedule and its job back. A job that cannot be put back is logged
+at Error, since the store and the running jobs are then out of step. The
+exception is a previous schedule whose cron has expired: it had no job before
+either, so that is logged at Info as `previous schedule has expired; nothing to
+restore`.
+
 ```go
 // Change a schedule's cron: read, modify, write.
 info, err := sched.Get(ctx, id)

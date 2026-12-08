@@ -432,10 +432,7 @@ func (s *Scheduler) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := s.store.Delete(ctx, id); err != nil {
 		// Put the job back, so the store and the running jobs stay in step.
 		if applyErr := s.applyLocked(prev); applyErr != nil {
-			s.log.Error("could not restore the job after a failed delete",
-				slog.String("component", "tempo/schedule"),
-				slog.String("scheduleId", id.String()),
-				slog.String("error", applyErr.Error()))
+			s.logRestoreFailure(ctx, "could not restore the job after a failed delete", id, applyErr)
 		}
 		return fmt.Errorf("schedule: delete %s: %w", id, err)
 	}
@@ -471,9 +468,22 @@ func (s *Scheduler) rollbackLocked(ctx context.Context, prev Schedule) {
 			slog.String("error", err.Error()))
 	}
 	if err := s.applyLocked(prev); err != nil {
-		s.log.Error("could not restore the previous job",
-			slog.String("component", "tempo/schedule"),
-			slog.String("scheduleId", prev.ID.String()),
-			slog.String("error", err.Error()))
+		s.logRestoreFailure(ctx, "could not restore the previous job", prev.ID, err)
 	}
+}
+
+// logRestoreFailure logs a failed re-registration of a schedule's previous job
+// at Error with msg. An expired cron is the exception, logged at Info: the
+// previous schedule had no job before the write either, since quartz drops a
+// trigger after its last fire and Reload skips an expired one, so the store and
+// the running jobs are still in step.
+func (s *Scheduler) logRestoreFailure(ctx context.Context, msg string, id uuid.UUID, err error) {
+	level := slog.LevelError
+	if errors.Is(err, ErrCronExpired) {
+		level, msg = slog.LevelInfo, "previous schedule has expired; nothing to restore"
+	}
+	s.log.Log(ctx, level, msg,
+		slog.String("component", "tempo/schedule"),
+		slog.String("scheduleId", id.String()),
+		slog.String("error", err.Error()))
 }

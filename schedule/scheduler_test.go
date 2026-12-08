@@ -1024,6 +1024,109 @@ func TestUpdateRestoresThePreviousRecordWhenRegistrationFails(t *testing.T) {
 	}
 }
 
+// newExpiredRestoreScheduler starts a Scheduler over st holding an enabled
+// schedule whose cron has expired, written straight to the store since Create
+// refuses one, and returns it with the captured log.
+func newExpiredRestoreScheduler(t *testing.T, st Store) (*Scheduler, Schedule, *logBuffer) {
+	t.Helper()
+	ctx := context.Background()
+	prev := Schedule{ID: uuid.New(), TaskName: "scan", Cron: expiredCron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+	if err := st.Save(ctx, prev); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	log, buf := captureLogger()
+	s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: log})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s.newTrigger = cronAwareTrigger(time.Hour)
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+	return s, prev, buf
+}
+
+// TestRestoringAnExpiredScheduleIsNotAnError pins that a rollback whose previous
+// schedule has expired logs at Info, not Error: the previous schedule had no job
+// before the write either, so the store and the running jobs are still in step.
+func TestRestoringAnExpiredScheduleIsNotAnError(t *testing.T) {
+	ctx := context.Background()
+	wantLog := func(t *testing.T, buf *logBuffer, id uuid.UUID) {
+		t.Helper()
+		out := buf.String()
+		if strings.Contains(out, "level=ERROR") {
+			t.Errorf("expected no Error, got:\n%s", out)
+		}
+		want := `level=INFO msg="previous schedule has expired; nothing to restore" component=tempo/schedule scheduleId=` + id.String()
+		if !strings.Contains(out, want) {
+			t.Errorf("expected a line containing\n%s\ngot:\n%s", want, out)
+		}
+	}
+
+	t.Run("update to another expired cron", func(t *testing.T) {
+		st := NewMemStore()
+		s, prev, buf := newExpiredRestoreScheduler(t, st)
+		updated := prev
+		updated.Cron = "0 0 0 1 1 ? 2021"
+		if _, err := s.Update(ctx, updated); !errors.Is(err, ErrCronExpired) {
+			t.Fatalf("expected ErrCronExpired, got %v", err)
+		}
+		wantLog(t, buf, prev.ID)
+		stored, _ := st.Get(ctx, prev.ID)
+		if !reflect.DeepEqual(stored, prev) {
+			t.Errorf("expected the previous record to be restored:\n got %+v\nwant %+v", stored, prev)
+		}
+	})
+
+	t.Run("failed delete", func(t *testing.T) {
+		wantErr := errors.New("db is readonly")
+		st := &storeWithFailingDelete{MemStore: NewMemStore(), deleteErr: wantErr}
+		s, prev, buf := newExpiredRestoreScheduler(t, st)
+		if err := s.Delete(ctx, prev.ID); !errors.Is(err, wantErr) {
+			t.Fatalf("expected the store error, got %v", err)
+		}
+		wantLog(t, buf, prev.ID)
+		stored, _ := st.Get(ctx, prev.ID)
+		if !reflect.DeepEqual(stored, prev) {
+			t.Errorf("expected the record to stay in the store:\n got %+v\nwant %+v", stored, prev)
+		}
+	})
+}
+
+// TestRestoreFailureIsAnError is the counterpart of the test above: a restore
+// that fails for any other reason leaves the store and the running jobs out of
+// step, and stays an Error.
+func TestRestoreFailureIsAnError(t *testing.T) {
+	ctx := context.Background()
+	log, buf := captureLogger()
+	s, err := New(Cfg{Store: NewMemStore(), Enqueuer: &fakeEnqueuer{}, Logger: log})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s.newTrigger = cronAwareTrigger(time.Hour)
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+	created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "0 2 * * *", Enabled: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Every registration now fails, the restore included.
+	s.newTrigger = func(string) (quartz.Trigger, error) { return nil, errors.New("trigger boom") }
+	updated := created.Schedule
+	updated.Cron = "0 5 * * *"
+	if _, err := s.Update(ctx, updated); err == nil {
+		t.Fatal("expected the update to fail")
+	}
+	want := `level=ERROR msg="could not restore the previous job" component=tempo/schedule scheduleId=` + created.ID.String()
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("expected a line containing\n%s\ngot:\n%s", want, buf.String())
+	}
+}
+
 func TestSetEnabled(t *testing.T) {
 	ctx := context.Background()
 
