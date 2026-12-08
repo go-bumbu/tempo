@@ -166,6 +166,9 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
   Sunday.
 - A step applies to its own list element: `1-3/2,5` fires Mon, Wed, Fri.
+- One of the two day fields must be `*` or `?`, in the 5-field form too:
+  `0 0 29 2 1` is refused. Unix cron fires it when either day field matches,
+  on 29 February and on every Monday in February; Quartz cannot express that.
 - Each field takes values in its range only: seconds and minutes 0-59, hours
   0-23, day of month 1-31, month 1-12 or `JAN`-`DEC`, and day of week 1-7 or
   `SUN`-`SAT` in the Quartz form (0-7 in the 5-field form, translated first).

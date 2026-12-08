@@ -255,6 +255,22 @@ func TestValidateCron(t *testing.T) {
 	})
 }
 
+// TestValidateCronNeedsOneOpenDayField pins that a cron setting both day
+// fields is refused, in the 5-field form too. Unix cron fires when either day
+// field matches; Quartz cannot express that, so one must be * or ?.
+func TestValidateCronNeedsOneOpenDayField(t *testing.T) {
+	for _, expr := range []string{"0 0 29 2 1", "0 0 1 * MON-FRI", "0 0 0 29 2 1"} {
+		if err := ValidateCron(expr); !errors.Is(err, ErrInvalidCron) {
+			t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", expr, err)
+		}
+	}
+	for _, expr := range []string{"0 0 29 2 *", "0 0 * 2 1", "0 0 29 2 ?", "0 0 0 ? 2 1"} {
+		if err := ValidateCron(expr); err != nil {
+			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)
+		}
+	}
+}
+
 // TestValidateCronRefusesOutOfRangeValues pins that a value outside its
 // field's range is refused anywhere in the field. go-quartz refuses one written
 // alone, but takes it in a list and then fires at another time.
