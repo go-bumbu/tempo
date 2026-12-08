@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -903,6 +904,57 @@ func TestWritesRejectAnExpiredCron(t *testing.T) {
 		if !reflect.DeepEqual(stored, created.Schedule) {
 			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, created.Schedule)
 		}
+	})
+}
+
+// TestCreateBeforeADaylightSavingGapFiresAfterIt pins that a cron created in
+// the last minutes before a change that skips an hour is not refused as
+// expired, and fires after the change. New York skips 02:00 EST to 03:00 EDT
+// on 2026-03-08: go-quartz asks `*/5` for 02:00, which time.Date makes
+// 01:00 EST, before now, and reports expired.
+func TestCreateBeforeADaylightSavingGapFiresAfterIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		newYork := loadLocation(t, "America/New_York")
+		time.Sleep(time.Until(time.Date(2026, 3, 8, 6, 55, 0, 0, time.UTC))) // 01:55 EST
+		enq := &fakeEnqueuer{}
+		s, err := New(Cfg{Store: NewMemStore(), Enqueuer: enq, Logger: quietLogger(), Location: newYork})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Shut down in the bubble even when the test fails, so its goroutines
+		// exit.
+		t.Cleanup(func() {
+			if err := s.ShutDown(ctx); err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+		wantNext := func(t *testing.T, got ScheduleInfo, want time.Time) {
+			t.Helper()
+			if got.NextFireAt == nil || !got.NextFireAt.Equal(want) {
+				t.Fatalf("expected the next fire at %v, got %v", want, got.NextFireAt)
+			}
+		}
+
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "*/5 * * * *", Enabled: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantNext(t, created, time.Date(2026, 3, 8, 3, 0, 0, 0, edt))
+
+		time.Sleep(time.Until(time.Date(2026, 3, 8, 3, 1, 0, 0, edt)))
+		synctest.Wait() // the fire at 03:00 EDT has run
+		if got := len(enq.snapshot()); got != 1 {
+			t.Errorf("got %d fires, want 1", got)
+		}
+		got, err := s.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantNext(t, got, time.Date(2026, 3, 8, 3, 5, 0, 0, edt))
 	})
 }
 
