@@ -295,6 +295,8 @@ func TestStartSkipsSchedulesItCannotRegister(t *testing.T) {
 		{name: "cron with a value out of range", cron: "0 0 0 1 13,13 ?", wantMsg: "skipping schedule: cron is invalid"},
 		// Without the date check, 30 February fires on 1 or 2 March.
 		{name: "cron with a date that never exists", cron: "0 0 0 30 2 ?", wantMsg: "skipping schedule: cron is invalid"},
+		// Without the check, L-31 fires on a wrong day every month.
+		{name: "cron with an L-n day no month has", cron: "0 0 0 L-31 * ?", wantMsg: "skipping schedule: cron is invalid"},
 		// Without the check, go-quartz recurses until the stack overflows.
 		{name: "cron with no month that has a fifth Saturday", cron: "0 0 1 ? 2 7#5 2025,2036,2037", wantMsg: "skipping schedule: cron is invalid"},
 	}

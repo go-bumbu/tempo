@@ -376,6 +376,14 @@ func TestValidateCronDatesExist(t *testing.T) {
 		{expr: "0 0 0 29 2 ? 2027", want: leapDay},
 		{expr: "0 0 0 29 2 ? 2029-2031", want: leapDay},
 		{expr: "0 0 0 29,30 2 ? 2027", want: leapDay},
+		// L-n is n days before the last day: a month of n days or fewer has none.
+		{expr: "0 0 0 L-31 * ?", want: "never fires: no month it names has more than 31 days, as L-31 needs"},
+		{expr: "0 0 L-31 * *", want: "never fires: no month it names has more than 31 days, as L-31 needs"},
+		{expr: "0 0 0 L-30 2 ?", want: "never fires: no month it names has more than 30 days, as L-30 needs"},
+		{expr: "0 0 0 L-30 2,4,JUN ?", want: "never fires: no month it names has more than 30 days, as L-30 needs"},
+		{expr: "0 0 0 L-29 2 ?", want: "never fires: no month it names has more than 29 days, as L-29 needs"},
+		{expr: "0 0 0 L-28 2 ? 2027", want: "never fires: no month it names has more than 28 days, as L-28 needs"},
+		{expr: "0 0 0 L-28 2 ? 2029-2031", want: "never fires: no month it names has more than 28 days, as L-28 needs"},
 	}
 	for _, tc := range refused {
 		err := ValidateCron(tc.expr)
@@ -394,6 +402,9 @@ func TestValidateCronDatesExist(t *testing.T) {
 		"0 0 0 31 4,5 ?",
 		"0 0 0 1-31 2 ?",
 		"0 0 0 L 2 ?", "0 0 0 LW 2 ?", "0 0 0 ? 2 MON", "0 0 * 2 *",
+		"0 0 0 L-30 * ?", "0 0 0 L-30 1 ?", "0 0 0 L-30 2,3 ?", "0 0 L-30 * *",
+		"0 0 0 L-28 2 ?", "0 0 0 L-28 2 ? 2028", "0 0 0 L-28 2 ? 2027-2029", "0 0 0 L-27 2 ? 2027",
+		"0 0 0 L-1 2 ?",
 	} {
 		if err := ValidateCron(expr); err != nil {
 			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)

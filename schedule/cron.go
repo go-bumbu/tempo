@@ -192,7 +192,8 @@ func invalidCron(expr string, detail error) error {
 // 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They
 // catch what go-quartz parses but fires at a wrong time: a value outside its
 // field's range in a list, or a year after MaxCronYear (see fieldsInRange),
-// and a date that never exists, as 30 February (see datesExist). They also
+// and a date that never exists, as 30 February or L-30 in February (see
+// datesExist). They also
 // catch a d#5 cron whose year field names no month with a fifth d, which
 // crashes go-quartz (see fifthWeekdayExists).
 func checkCron(expr string) error {
@@ -275,9 +276,14 @@ func fieldsInRange(fields []string) string {
 // the next month instead. 29 February comes in leap years only: a cron that
 // names no other date needs a year field that takes a leap year, one up to
 // MaxCronYear (fieldsInRange), past ones included (a year that has passed never
-// fires). A day relative to the month (L, L-3, 15W, LW), every day (`*`) and a
-// day of the week (a day-of-month field `?`) come every month.
+// fires). L-n, n days before the last day of the month, comes only in a month
+// of more than n days (see lastDayOffsetExists). Any other day relative to the
+// month (L, 15W, LW), every day (`*`) and a day of the week (a day-of-month
+// field `?`) come every month.
 func datesExist(fields []string) string {
+	if n, ok := lastDayOffset(fields[3]); ok {
+		return lastDayOffsetExists(fields, n)
+	}
 	if strings.ContainsAny(fields[3], "LW?*") {
 		return ""
 	}
@@ -308,6 +314,43 @@ func datesExist(fields []string) string {
 			MaxCronYear)
 	}
 	return ""
+}
+
+// lastDayOffset returns n when field, the day-of-month field of a valid Quartz
+// cron, is L-n: n days before the last day of the month.
+func lastDayOffset(field string) (n int, ok bool) {
+	offset, found := strings.CutPrefix(field, "L-")
+	if !found {
+		return 0, false
+	}
+	n, err := strconv.Atoi(offset)
+	return n, err == nil
+}
+
+// lastDayOffsetExists checks that a month the fields of a valid Quartz cron
+// name has more than n days, so that its day-of-month field L-n names a day of
+// it, and returns why none does, or "". go-quartz counts n days back from the
+// last day of every month, and in a month of n days or fewer lands in the
+// month before, firing on a wrong day. February has 29 days only when the
+// cron takes a leap year: always without a year field, and with one when it
+// names a leap year up to MaxCronYear, past ones included, as with 29 February
+// (see datesExist).
+func lastDayOffsetExists(fields []string, n int) string {
+	months, ok := cronValues(fields[4], 1, 12, monthNames)
+	if !ok {
+		return ""
+	}
+	leap := len(fields) < 7 || takesLeapYear(fields[6])
+	for _, m := range months {
+		days := daysInMonth[m-1]
+		if m == 2 && leap {
+			days = 29
+		}
+		if days > n {
+			return ""
+		}
+	}
+	return fmt.Sprintf("never fires: no month it names has more than %d days, as L-%d needs", n, n)
 }
 
 // fifthWeekdayExists checks that fields, a valid Quartz cron of 6 or 7 fields

@@ -188,8 +188,14 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   year, so a cron whose only date is 29 February is refused when its year
   field takes no leap year up to 2261: `0 0 0 29 2 ? 2027` and
   `0 0 0 29 2 ? 2029-2031` are refused, `0 0 0 29 2 ?` and
-  `0 0 0 29 2 ? 2028` are accepted. A day-of-month field of `*`, `?` or one
-  using `L` or `W` is not checked, since it comes every month.
+  `0 0 0 29 2 ? 2028` are accepted. `L-n`, n days before the last day of the
+  month, exists only in a month of more than n days, so a cron is refused when
+  no month of its month field has one: `0 0 0 L-31 * ?`, `0 0 0 L-30 2 ?` and
+  `0 0 0 L-30 2,4 ?`. February counts 29 days when the cron takes a leap year,
+  as with 29 February: `0 0 0 L-28 2 ?` and `0 0 0 L-28 2 ? 2028` are
+  accepted, `0 0 0 L-28 2 ? 2027` is refused. go-quartz alone would fire such a
+  cron on a wrong day. Any other day-of-month field of `*`, `?` or one using `L`
+  or `W` is not checked, since it comes every month.
 - A day of the week `d#5`, the fifth d of the month, with a year field must
   name a month that has a fifth d in one of the years it names, past years
   included: `0 0 1 ? 2 7#5 2025,2036,2037` is refused, since no February of
