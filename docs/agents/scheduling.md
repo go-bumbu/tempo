@@ -64,7 +64,7 @@ plain `skipping schedule` with the error.
 
 | Call | Notes |
 |---|---|
-| `Create(ctx, s)` | Validates the cron, returning `ErrInvalidCron` when it is refused, and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized 6-field cron. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
+| `Create(ctx, s)` | Validates the cron, returning `ErrInvalidCron` when it is refused, and requires `TaskName`. Generates the id when it is `uuid.Nil`; honours a supplied id, returning `ErrScheduleExists` when it is taken. Stores the normalized cron: a 5-field one in its 6-field Quartz form, a 6- or 7-field one as written, trimmed. Returns `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
 | `Update(ctx, s)` | Replaces the whole schedule identified by `s.ID`, keeping `CreatedAt`. Fields left zero are stored zero, so an `Enabled` you forgot to set disables the schedule. Read, modify, write. Returns `ErrInvalidCron` when the cron is refused, and `ErrCronExpired` when the schedule is enabled and its cron never fires again. |
 | `SetEnabled(ctx, id, on)` | Pauses or resumes without touching anything else. Returns `ErrInvalidCron` when resuming a schedule whose stored cron is invalid, and `ErrCronExpired` when resuming one whose cron never fires again. |
 | `Delete(ctx, id)` | Removes the schedule and its job. |
@@ -137,9 +137,10 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
 
 ## Cron expressions
 
-- Both forms are accepted: 5-field Unix (`min hour dom month dow`) and 6-field
-  Quartz, which has seconds first. What is stored, and returned, is the 6-field
-  form: `0 2 * * *` comes back as `0 0 2 * * *`.
+- Both forms are accepted: 5-field Unix (`min hour dom month dow`) and
+  Quartz, which has seconds first: 6 fields, 7 with a year. A 5-field cron is
+  stored, and returned, in its 6-field Quartz form: `0 2 * * *` comes back as
+  `0 0 2 * * *`. A 6- or 7-field one is stored as written, trimmed.
 - The Quartz form takes an optional 7th field, the year, stored as written:
   `0 0 0 1 1 ? 2027` fires once, on 1 January 2027. Its years run from 1970 to
   `schedule.MaxCronYear`, 2261. go-quartz keeps fire times as int64
@@ -182,10 +183,11 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   `0 0 0 29 2 ? 2029-2031` are refused, `0 0 0 29 2 ?` and
   `0 0 0 29 2 ? 2028` are accepted. A day-of-month field of `*`, `?` or one
   using `L` or `W` is not checked, since it comes every month.
-- A schedule fires on its cron's dates only. go-quartz computes the first fire
-  after a registration (`Create`, `Update`, `SetEnabled`, `Start`, `Reload`)
-  from now, and from a time that is not one of the cron's dates it rolls a day
-  the month lacks into the next month: alone, it would fire `0 0 0 31 * ?`
+- A schedule fires on its cron's dates only. go-quartz computes from now the
+  first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
+  `Reload`) or after a fire the scheduler missed, as after the host slept. From
+  a time that is not one of the cron's dates it rolls a day the month lacks
+  into the next month: alone, it would fire `0 0 0 31 * ?`
   registered on 2027-02-10 on 2027-03-03, and `0 0 0 29 2 ?` registered in
   December 2026 on 2027-03-01. The scheduler checks the date of every fire
   go-quartz computes against the cron's year, month, day-of-month and

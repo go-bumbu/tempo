@@ -14,8 +14,8 @@ import (
 // month lacks into the next month: `0 0 0 31 * ?` from 10 February fires on
 // 3 March. cronTrigger checks the date of every fire go-quartz returns and
 // searches on when the cron does not name it. go-quartz computes a fire from
-// now on every registration, misfire and resume, so the wrong fire would come
-// after each of them.
+// now on every registration and misfire, so the wrong fire would come after
+// each of them.
 //
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger

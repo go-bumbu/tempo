@@ -31,9 +31,9 @@ durable state, per-task logs, progress reporting and cron scheduling.
   are removed along with their task.
 - **Progress reporting.** Handlers report done, total and stage to a pluggable
   sink; percentage and ETA are derived when read.
-- **Cron scheduling.** `schedule` enqueues tasks on 5- or 6-field cron
-  expressions. Schedules can be edited at runtime and are stored in memory or
-  in SQL (`dbschedule`).
+- **Cron scheduling.** `schedule` enqueues tasks on a 5-field Unix or Quartz
+  cron (6 fields, 7 with a year). Schedules can be edited at runtime and are
+  stored in memory or in SQL (`dbschedule`).
 
 Everything runs in one process: the limits, dedup and schedules do not
 coordinate with other processes sharing a database.

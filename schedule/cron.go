@@ -148,10 +148,10 @@ func translateDayNumber(s string) string {
 }
 
 // ValidateCron reports whether expr is a cron expression the Scheduler can use.
-// It accepts both the 5-field Unix and 6-field Quartz forms. Call it before
-// persisting user input; Scheduler.Create and Scheduler.Update call it too, so
-// an invalid expression can never reach the store. Every error it returns
-// wraps ErrInvalidCron.
+// It accepts the 5-field Unix form and the Quartz form, 6 fields or 7 with a
+// year. Call it before persisting user input; Scheduler.Create and
+// Scheduler.Update call it too, so an invalid expression can never reach the
+// store. Every error it returns wraps ErrInvalidCron.
 func ValidateCron(expr string) error {
 	if strings.TrimSpace(expr) == "" {
 		return fmt.Errorf("schedule: %w: an expression is required", ErrInvalidCron)
