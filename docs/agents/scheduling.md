@@ -127,6 +127,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   7 is Sunday) to Quartz (1 is Sunday). Quartz-only tokens (`L`, `5L`, `1#2`)
   are not translated, so in a 5-field expression they keep Quartz numbering:
   `0 3 * * 1#2` fires on the second Sunday. Write those in the 6-field form.
+- Day-of-week ranges that end in 7 or `SUN` are supported. Quartz counts
+  Sunday first, so such a range is stored as the days up to Saturday plus
+  Sunday: `5-7` is stored as `6-7,1` (Fri, Sat, Sun) and `0-7` as `1-7`. With
+  a step, the step counts from the Unix start and the range is stored as a
+  list: `1-7/2` becomes `2,4,6,1` (Mon, Wed, Fri, Sun). A range with Sunday
+  as 7 or `SUN` at both ends, such as `7-7`, is Sunday only. Wrapping ranges
+  such as `5-2` are refused.
+- A step from a single day is not the same as a step on a range to 7: `1/2`
+  is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
+  Sunday.
+- A step applies to its own list element: `1-3/2,5` fires Mon, Wed, Fri.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too. `schedule.NormalizeCron(expr)` returns
   the stored form.

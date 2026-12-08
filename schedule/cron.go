@@ -3,6 +3,7 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,8 @@ import (
 //
 // The day-of-week translation covers what Unix cron itself can express: plain
 // numbers, lists, ranges and steps, with named days and wildcards left alone.
+// A range that ends on Sunday as 7 or SUN is rewritten, because Quartz counts
+// Sunday first: "5-7" becomes "6-7,1" and "1-7/2" becomes "2,4,6,1".
 // Quartz-only tokens — "L" for the last such day of the month, "5L", "1#2" for
 // the second occurrence — are passed through as-is, so a 5-field expression
 // carrying one keeps Quartz's numbering rather than Unix's: "0 3 * * 1#2" fires
@@ -34,38 +37,85 @@ func NormalizeCron(expr string) string {
 	return expr
 }
 
-// translateDayOfWeek converts Unix day-of-week values (0-7) to Quartz (1-7).
-// Handles single values, lists, ranges, steps, wildcards, and named days.
-// Mixed forms like "MON,6" translate the numeric portion while preserving names.
+// translateDayOfWeek converts a Unix day-of-week field (0-7, 0 and 7 are
+// Sunday) to Quartz (1-7, 1 is Sunday), one list element at a time, so a step
+// applies only to its own element: "1-3/2,5" becomes "2-4/2,6".
 func translateDayOfWeek(field string) string {
-	if field == "*" || field == "?" {
-		return field
-	}
-	if strings.HasPrefix(field, "*/") {
-		return field
-	}
-
-	var stepSuffix string
-	base := field
-	if idx := strings.Index(field, "/"); idx != -1 {
-		base = field[:idx]
-		stepSuffix = field[idx:]
-	}
-
-	parts := strings.Split(base, ",")
+	parts := strings.Split(field, ",")
 	for i, part := range parts {
 		parts[i] = translateDayPart(part)
 	}
-	return strings.Join(parts, ",") + stepSuffix
+	return strings.Join(parts, ",")
 }
 
+// translateDayPart translates one list element: a day or a range, either one
+// with an optional step. Numbers are translated; wildcards, names and
+// Quartz-only tokens pass through, and so do numbers outside 0-7, which
+// go-quartz then rejects.
+//
+// A range that ends on Sunday written as 7 or SUN cannot keep its shape,
+// because Quartz counts Sunday as 1, the first day. It becomes the range up to
+// Saturday plus Sunday ("5-7" becomes "6-7,1", "0-7" becomes "1-7"), and with
+// a step it is expanded to its days, counting from the Unix start ("1-7/2"
+// becomes "2,4,6,1").
 func translateDayPart(part string) string {
-	if idx := strings.Index(part, "-"); idx != -1 {
-		start := part[:idx]
-		end := part[idx+1:]
-		return translateDayNumber(start) + "-" + translateDayNumber(end)
+	base, step, hasStep := strings.Cut(part, "/")
+	start, end, isRange := strings.Cut(base, "-")
+	if isRange && isSeventhDay(end) && !isSeventhDay(start) {
+		if !hasStep {
+			if from := translateDayNumber(start); from != "1" {
+				return from + "-7,1"
+			}
+			return "1-7" // from Sunday 0: every day
+		}
+		if days, ok := expandToSunday(start, step); ok {
+			return days
+		}
 	}
-	return translateDayNumber(part)
+
+	out := translateDayNumber(start)
+	if isRange {
+		out += "-" + translateDayNumber(end)
+	}
+	if hasStep {
+		out += "/" + step
+	}
+	return out
+}
+
+// isSeventhDay reports whether s spells Sunday as the last day of the Unix
+// week: 7 or SUN. A range with Sunday spelled this way at both ends, such as
+// "7-7" or "SUN-SUN", is Sunday only.
+func isSeventhDay(s string) bool {
+	return s == "7" || strings.EqualFold(s, "SUN")
+}
+
+// unixDayNames holds the day names in Unix order, Sunday at 0.
+var unixDayNames = []string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
+
+// expandToSunday lists the Quartz days of the Unix range from start to 7 with
+// the given step, in order and without duplicates. It reports false when start
+// is not a Unix day or step is not a positive number, and the caller then
+// leaves the element for go-quartz to reject.
+func expandToSunday(start, step string) (string, bool) {
+	from, err := strconv.Atoi(start)
+	if err != nil {
+		from = slices.Index(unixDayNames, strings.ToUpper(start))
+	}
+	n, err := strconv.Atoi(step)
+	if from < 0 || from > 7 || err != nil || n < 1 {
+		return "", false
+	}
+	var seen [8]bool
+	var days []string
+	for d := from; d <= 7; d += n {
+		q := d%7 + 1
+		if !seen[q] {
+			seen[q] = true
+			days = append(days, strconv.Itoa(q))
+		}
+	}
+	return strings.Join(days, ","), true
 }
 
 func translateDayNumber(s string) string {

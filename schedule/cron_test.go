@@ -1,8 +1,12 @@
 package schedule
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/reugn/go-quartz/quartz"
 )
 
 func TestNormalizeCron(t *testing.T) {
@@ -65,6 +69,101 @@ func TestNormalizeCron(t *testing.T) {
 	}
 }
 
+// TestNormalizeCronDayOfWeekFireDays checks the translated day-of-week field
+// and the weekdays the resulting trigger really fires on.
+func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
+	const (
+		sun = time.Sunday
+		mon = time.Monday
+		tue = time.Tuesday
+		wed = time.Wednesday
+		thu = time.Thursday
+		fri = time.Friday
+		sat = time.Saturday
+	)
+	everyDay := []time.Weekday{sun, mon, tue, wed, thu, fri, sat}
+
+	tests := []struct {
+		dow  string
+		want string
+		days []time.Weekday
+	}{
+		// Ranges that end in 7 or SUN.
+		{dow: "0-7", want: "1-7", days: everyDay},
+		{dow: "1-7", want: "2-7,1", days: everyDay},
+		{dow: "5-7", want: "6-7,1", days: []time.Weekday{sun, fri, sat}},
+		{dow: "MON-7", want: "MON-7,1", days: everyDay},
+		{dow: "5-SUN", want: "6-7,1", days: []time.Weekday{sun, fri, sat}},
+		{dow: "5-sun", want: "6-7,1", days: []time.Weekday{sun, fri, sat}},
+		{dow: "SAT-SUN", want: "SAT-7,1", days: []time.Weekday{sun, sat}},
+		{dow: "0-SUN", want: "1-7", days: everyDay},
+
+		// Stepped ranges that end in 7: the step counts from the Unix start.
+		{dow: "1-7/2", want: "2,4,6,1", days: []time.Weekday{sun, mon, wed, fri}},
+		{dow: "0-7/3", want: "1,4,7", days: []time.Weekday{sun, wed, sat}},
+		{dow: "0-7/1", want: "1,2,3,4,5,6,7", days: everyDay},
+		{dow: "MON-7/2", want: "2,4,6,1", days: []time.Weekday{sun, mon, wed, fri}},
+
+		// Sunday spelled as 7 or SUN at both ends stays one day.
+		{dow: "7-7", want: "1-1", days: []time.Weekday{sun}},
+		{dow: "7-SUN", want: "1-SUN", days: []time.Weekday{sun}},
+		{dow: "SUN-SUN", want: "SUN-SUN", days: []time.Weekday{sun}},
+
+		// Forms that were already correct keep their stored string.
+		{dow: "0", want: "1", days: []time.Weekday{sun}},
+		{dow: "7", want: "1", days: []time.Weekday{sun}},
+		{dow: "0,6", want: "1,7", days: []time.Weekday{sun, sat}},
+		{dow: "1-5", want: "2-6", days: []time.Weekday{mon, tue, wed, thu, fri}},
+		{dow: "*/2", want: "*/2", days: []time.Weekday{sun, tue, thu, sat}},
+		{dow: "1-5/2", want: "2-6/2", days: []time.Weekday{mon, wed, fri}},
+		{dow: "1/2", want: "2/2", days: []time.Weekday{mon, wed, fri}},
+
+		// A step applies to its own list element only.
+		{dow: "1-3/2,5", want: "2-4/2,6", days: []time.Weekday{mon, wed, fri}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.dow, func(t *testing.T) {
+			expr := NormalizeCron("0 3 * * " + tc.dow)
+			if want := "0 0 3 * * " + tc.want; expr != want {
+				t.Errorf("NormalizeCron(%q) = %q, want %q", "0 3 * * "+tc.dow, expr, want)
+			}
+			if got := fireDays(t, expr); !slices.Equal(got, tc.days) {
+				t.Errorf("%q fires on %v, want %v", expr, got, tc.days)
+			}
+		})
+	}
+}
+
+// fireDays returns the weekdays, Sunday first, that the Quartz cron expr
+// fires on during the two weeks from Monday 2026-12-07.
+func fireDays(t *testing.T, expr string) []time.Weekday {
+	t.Helper()
+	trigger, err := quartz.NewCronTriggerWithLoc(expr, time.UTC)
+	if err != nil {
+		t.Fatalf("NewCronTrigger(%q): %v", expr, err)
+	}
+	from := time.Date(2026, time.December, 7, 0, 0, 0, 0, time.UTC)
+	until := from.AddDate(0, 0, 14).UnixNano()
+	seen := make(map[time.Weekday]bool)
+	for next := from.UnixNano(); ; {
+		next, err = trigger.NextFireTime(next)
+		if err != nil {
+			t.Fatalf("NextFireTime for %q: %v", expr, err)
+		}
+		if next >= until {
+			break
+		}
+		seen[time.Unix(0, next).UTC().Weekday()] = true
+	}
+	var days []time.Weekday
+	for d := time.Sunday; d <= time.Saturday; d++ {
+		if seen[d] {
+			days = append(days, d)
+		}
+	}
+	return days
+}
+
 func TestValidateCron(t *testing.T) {
 	t.Run("accepts both cron widths", func(t *testing.T) {
 		for _, expr := range []string{"0 2 * * *", "0 0 2 * * *", "*/15 * * * *", "0 */5 * * * *"} {
@@ -99,6 +198,22 @@ func TestValidateCron(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), expr) {
 				t.Errorf("expected error to quote %q, got %v", expr, err)
+			}
+		}
+	})
+
+	t.Run("rejects wrapping day-of-week ranges", func(t *testing.T) {
+		for _, expr := range []string{"0 3 * * 5-2", "0 3 * * FRI-TUE"} {
+			if err := ValidateCron(expr); err == nil {
+				t.Errorf("ValidateCron(%q) = nil, want an error for a wrapping range", expr)
+			}
+		}
+	})
+
+	t.Run("rejects a bad start or step on a range ending in 7", func(t *testing.T) {
+		for _, expr := range []string{"0 3 * * 8-7", "0 3 * * 8-7/2", "0 3 * * XYZ-7/2", "0 3 * * 1-7/0", "0 3 * * 1-7/x"} {
+			if err := ValidateCron(expr); err == nil {
+				t.Errorf("ValidateCron(%q) = nil, want an error", expr)
 			}
 		}
 	})
