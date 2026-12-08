@@ -218,47 +218,44 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
 - A schedule fires on its cron's dates only, except for a fire late in the
-  evening of a date it names, in an hour that daylight saving skips, which
-  moves forward by the gap onto the next date (see "Daylight saving
-  changes"), and for the days of `L`, `LW` and `#`, which the scheduler takes
-  from go-quartz without checking them (see Limits).
-  go-quartz computes from now the first fire after a registration (`Create`,
-  `Update`, `SetEnabled`, `Start`, `Reload`) or after a fire the scheduler
-  missed, as after the host slept. From a time that is not one of the cron's
-  dates it rolls a day the month lacks into the next month: alone, it would
-  fire `0 0 0 31 * ?`
-  registered on 2027-02-10 on 2027-03-03, and `0 0 0 29 2 ?` registered in
-  December 2026 on 2027-03-01. The scheduler checks the date of every fire
-  go-quartz computes against the cron's year, month, day-of-month and
-  day-of-week fields, in `Cfg.Location`, and searches on when the cron does
-  not name it, so these fire on 2027-03-31 and 2028-02-29. go-quartz also
-  skips days of the week a cron names at the start of a month when the month
-  field skips months: alone, it would fire `0 0 9 ? 1/3 MON-FRI` on
-  2025-04-03 after 2025-01-31, skipping 1 and 2 April. When a fire falls in a
-  month that started after the time searched from, and the day-of-week field
-  names days without `L`, and without `#` other than `#5`, the scheduler
-  searches again from the start
-  of that month, so this cron fires on 2025-04-01. go-quartz also skips
-  fifth days of the week: when a month has no fifth d, it moves to the next
-  month but keeps the day of the month it reached, so alone it would fire
-  `0 0 12 ? * 1#5` on 2027-01-31 after 2026-09-30, skipping 2026-11-29. The
-  scheduler asks go-quartz for every d instead and keeps those from the 29th
-  on, so this cron fires on 2026-11-29. go-quartz gets the W day of `nW`
-  wrong. On a W day that is not the nth, as Friday the 14th for `15W`, it
-  skips the rest of the day: alone, it would fire `0 0 9,17 15W * ?` at 09:00
-  on 2026-08-14, then on 2026-09-15. When it enters a month the cron names
-  from a month or year the cron does not name, and the W day of that month is
-  the 1st, it skips the month: alone, it would fire `0 0 17 2W 5 ?` on
-  2027-05-03 after 2026-04-20, skipping Friday 2026-05-01. The scheduler
-  computes the W day of `nW` itself, by the Quartz rules: the weekday nearest
-  the nth, or nearest the last day in a month of fewer than n days, never in
-  another month, so Saturday the 1st moves on to Monday the 3rd. It takes the
-  times of that day from the cron with day of month `*`, so these crons also
-  fire at 17:00 on the 14th, and on 2026-05-01. On an `LW` day that is not
-  the last day of the month, go-quartz skips the rest of the day too, and the
-  scheduler takes those fires from the cron with day of month `*`. With an
-  hour field of `*` or `?`, go-quartz counts hours up to 59, so after 23:00 on an
-  `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
+  evening of a date it names, in an hour that daylight saving skips, which moves
+  forward by the gap onto the next date (see "Daylight saving changes"), and for
+  the days of `L`, `LW` and `#` other than `#5`, which the scheduler takes from
+  go-quartz without checking them (see Limits). go-quartz computes from now the
+  first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
+  `Reload`) or after a fire the scheduler missed, as after the host slept. From
+  a time that is not one of the cron's dates it rolls a day the month lacks into
+  the next month: alone, it would fire `0 0 0 31 * ?` registered on 2027-02-10
+  on 2027-03-03, and `0 0 0 29 2 ?` registered in December 2026 on 2027-03-01.
+  The scheduler checks the date of every fire go-quartz computes against the
+  cron's year, month, day-of-month and day-of-week fields, in `Cfg.Location`,
+  and searches on when the cron does not name it, so these fire on 2027-03-31
+  and 2028-02-29. go-quartz also skips days of the week a cron names at the
+  start of a month when the month field skips months: alone, it would fire
+  `0 0 9 ? 1/3 MON-FRI` on 2025-04-03 after 2025-01-31, skipping 1 and 2 April.
+  When a fire falls in a month that started after the time searched from, and
+  the day-of-week field names days without `L`, and without `#` other than `#5`,
+  the scheduler searches again from the start of that month, so this cron fires
+  on 2025-04-01. go-quartz also skips fifth days of the week: when a month has
+  no fifth d, it moves to the next month but keeps the day of the month it
+  reached, so alone it would fire `0 0 12 ? * 1#5` on 2027-01-31 after
+  2026-09-30, skipping 2026-11-29. The scheduler asks go-quartz for every d
+  instead and keeps those from the 29th on, so this cron fires on 2026-11-29.
+  go-quartz gets the W day of `nW` wrong. On a W day that is not the nth, as
+  Friday the 14th for `15W`, it skips the rest of the day: alone, it would fire
+  `0 0 9,17 15W * ?` at 09:00 on 2026-08-14, then on 2026-09-15. When it enters
+  a month the cron names from a month or year the cron does not name, and the W
+  day of that month is the 1st, it skips the month: alone, it would fire
+  `0 0 17 2W 5 ?` on 2027-05-03 after 2026-04-20, skipping Friday 2026-05-01.
+  The scheduler computes the W day of `nW` itself, by the Quartz rules: the
+  weekday nearest the nth, or nearest the last day in a month of fewer than n
+  days, never in another month, so Saturday the 1st moves on to Monday the 3rd.
+  It takes the times of that day from the cron with day of month `*`, so these
+  crons also fire at 17:00 on the 14th, and on 2026-05-01. On an `LW` day that
+  is not the last day of the month, go-quartz skips the rest of the day too, and
+  the scheduler takes those fires from the cron with day of month `*`. With an
+  hour field of `*` or `?`, go-quartz counts hours up to 59, so after 23:00 on
+  an `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
   checked: alone, it would fire `0 0 * L * ?` on 2026-10-01 after 23:00 on
   2026-09-30. The scheduler asks go-quartz for hours `0-23` instead, so this
   cron fires on 2026-10-31. For the fires at a daylight saving change, see
@@ -364,11 +361,12 @@ scheduler goes on in wall time, as Java Quartz does:
   after `schedule.MaxCronYear`, 2261, or at or before the fire it follows, the
   cron has expired. Every schedule, a `*` year included, stops after its last
   fire in 2261, and an open year step such as `2027/300` stops after 2027.
-- **The days of `L`, `LW` and `#` are go-quartz's.** For a day field using
-  them (`L`, `L-2`, `LW`, `6L`, `6#3`), the scheduler checks only the month
-  and year of a fire, not its day, so a go-quartz bug in those days is not
-  caught. It corrects the three it knows (see Cron expressions): it asks go-quartz for every d of `d#5` and keeps those from
-  the 29th on, it takes the fires of an `LW` day after a time on it from the
+- **The days of `L`, `LW` and `#` other than `#5` are go-quartz's.** For a day
+  field using them (`L`, `L-2`, `LW`, `6L`, `6#3`), the scheduler checks only
+  the month and year of a fire, not its day, so a go-quartz bug in those days is
+  not caught. The day of `d#5` it checks: it asks go-quartz for every d and
+  keeps those from the 29th on. It corrects the two it knows (see Cron
+  expressions): it takes the fires of an `LW` day after a time on it from the
   cron with day of month `*`, and it asks for an hour field of `*` or `?` as
   `0-23`. The W day of `nW`, as `15W`, is not go-quartz's: the scheduler
   computes it.
