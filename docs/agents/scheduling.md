@@ -76,20 +76,8 @@ fires again (see Limits). Any other registration failure is logged as
 `Start`. Each one persists and reschedules in one call, so the store and the
 running jobs stay in step.
 
-`Create`, `Update` and `SetEnabled` return `ErrCronExpired` when an enabled
-schedule's cron has no fire time left, for example `0 0 0 1 1 ? 2020`, whose
-year field holds only past years. The write is undone, so the store keeps what
-it held before. The error also matches `quartz.ErrTriggerExpired`, but match
-`schedule.ErrCronExpired` so you need not import go-quartz. `ValidateCron`
-checks syntax only and accepts such a cron, and a disabled schedule may store
-one.
-
-When `Update`, `SetEnabled` or `Delete` fails after it changed the job, it puts
-the previous schedule and its job back. A job that cannot be put back is logged
-at Error, since the store and the running jobs are then out of step. The
-exception is a previous schedule whose cron has expired: it had no job before
-either, so that is logged at Info as `previous schedule has expired; nothing to
-restore`.
+`Update` replaces the whole schedule, so change one field by reading, modifying
+and writing:
 
 ```go
 // Change a schedule's cron: read, modify, write.
@@ -103,6 +91,21 @@ if _, err := sched.Update(ctx, s); err != nil {
 	return err
 }
 ```
+
+`Create`, `Update` and `SetEnabled` return `ErrCronExpired` when an enabled
+schedule's cron has no fire time left, for example `0 0 0 1 1 ? 2020`, whose
+year field holds only past years. The write is undone, so the store keeps what
+it held before. The error also matches `quartz.ErrTriggerExpired`, but match
+`schedule.ErrCronExpired` so you need not import go-quartz. `ValidateCron`
+checks syntax only and accepts such a cron, and a disabled schedule may store
+one.
+
+When `Update`, `SetEnabled` or `Delete` fails after it changed the store or the
+job, it puts back the previous schedule and its job. A job that cannot be put
+back is logged at Error, since the store and the running jobs are then out of
+step. The exception is a previous schedule whose cron has expired: it had no
+job before either, so that is logged at Info as `previous schedule has expired;
+nothing to restore`.
 
 To provision schedules idempotently, for instance one nightly schedule per
 entity, derive the id from the entity:
