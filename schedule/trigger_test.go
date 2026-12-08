@@ -944,6 +944,7 @@ func TestTriggerMovesAFireInASkippedHourForward(t *testing.T) {
 	berlin := loadLocation(t, "Europe/Berlin")
 	cairo := loadLocation(t, "Africa/Cairo")
 	beirut := loadLocation(t, "Asia/Beirut")
+	apia := loadLocation(t, "Pacific/Apia")
 	tests := []struct {
 		fireCase
 		loc *time.Location
@@ -1055,6 +1056,26 @@ func TestTriggerMovesAFireInASkippedHourForward(t *testing.T) {
 				want: []time.Time{time.Date(2026, 3, 29, 1, 0, 0, 0, beirut), time.Date(2026, 3, 30, 0, 0, 0, 0, beirut)},
 			},
 			loc: beirut,
+		},
+		{
+			// Pacific/Apia skipped Friday 2011-12-30, -10 to +14: the fire
+			// moves onto Saturday the 31st, a day the cron does not name.
+			fireCase: fireCase{
+				name: "noon on 30 December in Apia",
+				cron: "0 0 12 30 12 ?",
+				from: time.Date(2011, 12, 1, 0, 0, 0, 0, apia),
+				want: []time.Time{time.Date(2011, 12, 31, 12, 0, 0, 0, apia), time.Date(2012, 12, 30, 12, 0, 0, 0, apia)},
+			},
+			loc: apia,
+		},
+		{
+			fireCase: fireCase{
+				name: "noon on Fridays in December in Apia",
+				cron: "0 0 12 ? 12 FRI",
+				from: time.Date(2011, 12, 23, 12, 0, 0, 0, apia),
+				want: []time.Time{time.Date(2011, 12, 31, 12, 0, 0, 0, apia), time.Date(2012, 12, 7, 12, 0, 0, 0, apia)},
+			},
+			loc: apia,
 		},
 	}
 	for _, tc := range tests {

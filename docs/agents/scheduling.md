@@ -217,12 +217,12 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   the stack overflows, which crashes the process. Without a year field, or
   with `*`, every month has a fifth d in some years, so `0 0 1 ? 2 7#5` is
   accepted, and so is `0 0 1 ? 2 7#5 2048`.
-- A schedule fires on its cron's dates only, except for a fire late in the
-  evening of a date it names, in an hour that daylight saving skips, which moves
-  forward by the gap onto the next date (see "Daylight saving changes"), and for
-  the days of `L`, `LW` and `#` other than `#5`, which the scheduler takes from
-  go-quartz without checking them (see Limits). go-quartz computes from now the
-  first fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
+- A schedule fires on its cron's dates only, except for a fire at a wall time
+  that a change of the zone's offset skips, which moves forward by the gap and
+  can land on the next date (see "Daylight saving changes"), and for the days of
+  `L`, `LW` and `#` other than `#5`, which the scheduler takes from go-quartz
+  without checking them (see Limits). go-quartz computes from now the first
+  fire after a registration (`Create`, `Update`, `SetEnabled`, `Start`,
   `Reload`) or after a fire the scheduler missed, as after the host slept. From
   a time that is not one of the cron's dates it rolls a day the month lacks into
   the next month: alone, it would fire `0 0 0 31 * ?` registered on 2027-02-10
@@ -282,10 +282,14 @@ scheduler goes on in wall time, as Java Quartz does:
   `0 0 0 ? * SUN` and `0 0 0 ? * 1#1` all fire that day at 01:00. A fire late
   in the evening can move onto the next date: America/Nuuk skipped Saturday
   23:00 to Sunday 00:00 on 2024-03-30, so `0 30 23 ? * SAT` fired on Sunday
-  2024-03-31 at 00:30. This holds however far ahead of the search the change
+  2024-03-31 at 00:30. A change that skips a whole date moves a fire on that
+  date onto the next: Pacific/Apia went from -10 to +14 and skipped Friday
+  2011-12-30, so `0 0 12 30 12 ?` and `0 0 12 ? 12 FRI` fired on Saturday
+  2011-12-31 at 12:00. This holds however far ahead of the search the change
   is: `0 30 2 ? 3 1#2` in New York fires at 03:30 EDT on the second Sunday of
   March every year, and `0 0 0 ? 9 1#1` in Santiago at 01:00 on Sunday
-  2026-09-06, a year after its fire on 2025-09-07.
+  2026-09-06, a year after its fire on 2025-09-07. A W day of `nW` that the
+  zone skips does not move: that month has no fire (see "Cron expressions").
 - **Only the first fire in a skipped hour is kept**, as in Quartz: the search
   after it goes on from the wall time it moved to. `0 0,30 2 * * ?` in
   Europe/Berlin fires at 03:00 on 2026-03-29 and loses 02:30. Africa/Cairo
