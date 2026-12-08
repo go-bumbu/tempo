@@ -411,6 +411,88 @@ func TestTriggerFiresHourZeroOfAWDayWhereClocksFallBackAtItsMidnight(t *testing.
 	}
 }
 
+// TestTriggerSkipsAWDayItsZoneSkips pins that the trigger New builds does not
+// fire an nW cron in a month whose W day the zone skips, and does not move the
+// fires onto another date. Pacific/Apia skipped Friday 2011-12-30: 23:59:59 on
+// the 29th, at -10, was followed by 00:00 on the 31st, at +14. time.Date turns
+// the 30th into a time on the 29th or the 31st.
+func TestTriggerSkipsAWDayItsZoneSkips(t *testing.T) {
+	apia := loadLocation(t, "Pacific/Apia")
+	at := func(y int, m time.Month, d, h, min int) time.Time {
+		return time.Date(y, m, d, h, min, 0, 0, apia)
+	}
+	tests := []fireCase{
+		{
+			// Sunday 2012-12-30: Monday the 31st. Before: Saturday
+			// 2011-12-31 17:00.
+			name: "30W in December",
+			cron: "0 0 9,17 30W 12 ?",
+			from: at(2011, 12, 1, 0, 0),
+			want: []time.Time{at(2012, 12, 31, 9, 0), at(2012, 12, 31, 17, 0)},
+		},
+		{
+			// Saturday 2011-12-31: Friday the 30th, skipped. Before: Saturday
+			// 2011-12-31 23:30.
+			name: "31W from the day after the skipped day",
+			cron: "0 30 23 31W * ?",
+			from: at(2011, 12, 31, 0, 0),
+			want: []time.Time{at(2012, 1, 31, 23, 30)},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFires(t, builtTrigger(t, tc.cron, apia), tc)
+		})
+	}
+}
+
+// TestStartOfDay pins the first instant of a date where daylight saving skips
+// or repeats its midnight.
+func TestStartOfDay(t *testing.T) {
+	tests := []struct {
+		name string
+		zone string
+		day  time.Time // noon on the date, in a fixed zone of that noon
+		want time.Time
+	}{
+		{
+			name: "no change",
+			zone: "Europe/Zurich",
+			day:  time.Date(2026, 1, 15, 12, 0, 0, 0, time.FixedZone("CET", 3600)),
+			want: time.Date(2026, 1, 15, 0, 0, 0, 0, time.FixedZone("CET", 3600)),
+		},
+		{
+			// Midnight skipped west of UTC: time.Date gives 23:00 CST on the 7th.
+			name: "skipped midnight in Havana",
+			zone: "America/Havana",
+			day:  time.Date(2026, 3, 8, 12, 0, 0, 0, time.FixedZone("CDT", -4*3600)),
+			want: time.Date(2026, 3, 8, 1, 0, 0, 0, time.FixedZone("CDT", -4*3600)),
+		},
+		{
+			// Midnight skipped east of UTC: time.Date gives the change.
+			name: "skipped midnight in Tehran",
+			zone: "Asia/Tehran",
+			day:  time.Date(2020, 3, 21, 12, 0, 0, 0, time.FixedZone("+0430", 4*3600+1800)),
+			want: time.Date(2020, 3, 21, 1, 0, 0, 0, time.FixedZone("+0430", 4*3600+1800)),
+		},
+		{
+			// Midnight repeated east of UTC: time.Date gives the second pass.
+			name: "repeated midnight in Amman",
+			zone: "Asia/Amman",
+			day:  time.Date(2021, 10, 29, 12, 0, 0, 0, time.FixedZone("EET", 2*3600)),
+			want: time.Date(2021, 10, 29, 0, 0, 0, 0, time.FixedZone("EEST", 3*3600)),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			day := tc.day.In(loadLocation(t, tc.zone))
+			if got := startOfDay(day); !got.Equal(tc.want) {
+				t.Errorf("expected %v, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
 // TestNearestWeekday pins the day of the month nW names, by the Quartz rules:
 // the weekday nearest the nth, or the last day of a shorter month, never in
 // another month.

@@ -251,15 +251,17 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   weekday nearest the nth, or nearest the last day in a month of fewer than n
   days, never in another month, so Saturday the 1st moves on to Monday the 3rd.
   It takes the times of that day from the cron with day of month `*`, so these
-  crons also fire at 17:00 on the 14th, and on 2026-05-01. On an `LW` day that
-  is not the last day of the month, go-quartz skips the rest of the day too, and
-  the scheduler takes those fires from the cron with day of month `*`. With an
-  hour field of `*` or `?`, go-quartz counts hours up to 59, so after 23:00 on
-  an `L`, `W` or `#` day it fires at 00:00 the next day, a date it has not
-  checked: alone, it would fire `0 0 * L * ?` on 2026-10-01 after 23:00 on
-  2026-09-30. The scheduler asks go-quartz for hours `0-23` instead, so this
-  cron fires on 2026-10-31. For the fires at a daylight saving change, see
-  "Daylight saving changes".
+  crons also fire at 17:00 on the 14th, and on 2026-05-01. A month whose W day
+  the time zone skips has no fire: Pacific/Apia skipped Friday 2011-12-30, so
+  `0 0 9 30W 12 ?` registered on 2011-12-01 fired next on Monday 2012-12-31. On
+  an `LW` day that is not the last day of the month, go-quartz skips the rest of
+  the day too, and the scheduler takes those fires from the cron with day of
+  month `*`. With an hour field of `*` or `?`, go-quartz counts hours up to 59,
+  so after 23:00 on an `L`, `W` or `#` day it fires at 00:00 the next day, a
+  date it has not checked: alone, it would fire `0 0 * L * ?` on 2026-10-01
+  after 23:00 on 2026-09-30. The scheduler asks go-quartz for hours `0-23`
+  instead, so this cron fires on 2026-10-31. For the fires at a daylight saving
+  change, see "Daylight saving changes".
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
   `Create` and `Update` validate too, and the scheduler checks a stored cron
   the same way before it registers it, so `Start`, `Reload` and `SetEnabled`

@@ -423,9 +423,10 @@ func (t *cronTrigger) mayHaveSkipped(from int64, first time.Time, next int64) bo
 // day (see nearestWeekday) of a month and year the cron names. go-quartz gets
 // the W day wrong: when it enters a month from one the cron does not name and
 // the W day of that month is the 1st, it skips the month, and on a W day that
-// is not the nth, as Friday the 14th for 15W, it skips the rest of the day. It
-// returns quartz.ErrTriggerExpired when no W day up to MaxCronYear has a fire
-// after from.
+// is not the nth, as Friday the 14th for 15W, it skips the rest of the day. A
+// month whose W day the zone skips entirely, as Pacific/Apia skipped
+// 2011-12-30, has no fire. It returns quartz.ErrTriggerExpired when no W day
+// up to MaxCronYear has a fire after from.
 func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
 	at := time.Unix(0, from).In(t.loc)
 	// month only counts months, so it is in UTC, which has no daylight saving.
@@ -433,14 +434,15 @@ func (t *cronTrigger) nextOnWDay(from int64) (int64, error) {
 		if !t.fields[6].has(month.Year()) || !t.fields[4].has(int(month.Month())) {
 			continue
 		}
-		wDay := time.Date(month.Year(), month.Month(), nearestWeekday(month.Year(), month.Month(), t.nearest), 12, 0, 0, 0, t.loc)
-		// The search starts at noon the day before, or at from when that is
-		// later, and steps over the fires before the W day. It does not start
-		// at the instant before the W day's midnight: where clocks fall back
-		// then, time.Date gives the second midnight, and the instant before it
-		// is at the end of the first pass of hour 0, after the fires of hour 0
-		// in that pass.
-		for start := max(wDay.AddDate(0, 0, -1).UnixNano(), from); ; {
+		day := nearestWeekday(month.Year(), month.Month(), t.nearest)
+		wDay := time.Date(month.Year(), month.Month(), day, 12, 0, 0, 0, t.loc)
+		if wDay.Day() != day {
+			// The zone skipped the W day, and time.Date moved it to another.
+			continue
+		}
+		// The search starts at the instant before the W day, or at from when
+		// that is later, and steps over any fire before the W day.
+		for start := max(startOfDay(wDay).UnixNano()-1, from); ; {
 			at, err := t.quartzNext(t.everyDay, start)
 			next := at.UnixNano()
 			if err != nil || next <= start {
@@ -517,6 +519,23 @@ func sameDate(a, b time.Time) bool {
 	ay, am, ad := a.Date()
 	by, bm, bd := b.Date()
 	return ay == by && am == bm && ad == bd
+}
+
+// startOfDay returns the first instant of the date of day, in day's location.
+// Where daylight saving skips that midnight, the date starts at the change:
+// west of UTC, time.Date moves the midnight back onto the date before, and
+// east of UTC it gives the change itself. Where daylight saving repeats that
+// midnight, the date starts at its first pass: east of UTC, time.Date gives
+// the second pass, and the first comes the wall time repeated before it.
+func startOfDay(day time.Time) time.Time {
+	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+	if !sameDate(start, day) {
+		_, start = start.ZoneBounds()
+	}
+	if _, delta, ok := inRepeat(start); ok {
+		start = start.Add(-delta)
+	}
+	return start
 }
 
 // dayAfter returns the first instant of the day after the date of at, in at's
