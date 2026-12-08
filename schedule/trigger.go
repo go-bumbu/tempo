@@ -41,18 +41,18 @@ import (
 // daylight saving change skips or repeats to one instant or the other, a
 // different one each side of UTC, so go-quartz fires early or late there, or
 // reports expired. cronTrigger asks go-quartz again in a zone with the fixed
-// offset of the time the search starts from (see fixedOffsetLimit) when the
-// search starts in the second pass of a repeated hour, when go-quartz reports
-// expired or returns a fire at or before that time, and when its fire is at or
-// after the next change minus the wall time that change skips or repeats: the
-// offset before the change, or the one after it for a search that starts in
-// the second pass. When go-quartz fires near a later change, however far
-// ahead, cronTrigger asks again in the fixed offset in effect before that
-// change. In a fixed offset, go-quartz goes on in wall time (see quartzNext): a
-// fire in a skipped hour comes the length of the gap later, and only the first
-// of several in that hour fires; a repeated hour fires once, in its first
-// pass, unless the search starts in its second pass, east and west of UTC. A
-// cron does not expire at a change.
+// offset of the time the search starts from (see fixedOffsetLimit): the offset
+// before the next change or, for a search that starts in the second pass of a
+// repeated hour, the one after the change that repeats it. It does so when the
+// search starts in such a second pass, when go-quartz returns an error or a
+// fire at or before that time, and when its fire is at or after the next change
+// minus the wall time that change skips or repeats. When go-quartz fires near a
+// later change, however far ahead, cronTrigger asks again in the fixed offset
+// in effect before that change. In a fixed offset, go-quartz goes on in wall
+// time (see quartzNext): a fire in a skipped hour comes the length of the gap
+// later, and only the first of several in that hour fires; a repeated hour
+// fires once, in its first pass, unless the search starts in its second pass,
+// east and west of UTC. A cron does not expire at a change.
 //
 // go-quartz keeps fire times as int64 Unix nanoseconds, so one after
 // 2262-04-11 wraps to a time in the past (see MaxCronYear); cronTrigger
@@ -209,11 +209,12 @@ func newCronTrigger(expr string, loc *time.Location) (*cronTrigger, error) {
 // into this month, and skipped what came before in it, such as the 1st of
 // `1,31`. So the search goes on from the first instant of that month, which
 // fires itself when the cron names it. When that instant is not after the time
-// searched from, the search goes on from the first instant of the day after
-// the wrong fire, which fires itself when the cron names it: where daylight
-// saving skips midnight on the 1st, the first instant time.Date gives for the
-// month is in the evening before, from which go-quartz rolls the 31st of `31`
-// after 30 September into the 1st again.
+// searched from, the search goes on from the first instant of the day after the
+// wrong fire, which fires itself when the cron names it. That happens west of
+// UTC where daylight saving skips midnight on the 1st: the first instant
+// time.Date gives for the month is in the evening before, from which go-quartz
+// rolls the 31st of `31` after 30 September into the 1st again. East of UTC,
+// time.Date gives the change on the 1st, as 01:00 EEST in Cairo on 2014-08-01.
 //
 // Where a daylight saving change that skips wall time comes at the instant the
 // search goes on from, a fire at a wall time the change skips comes the length
