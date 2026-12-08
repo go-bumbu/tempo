@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -277,52 +278,67 @@ func TestStart(t *testing.T) {
 	})
 }
 
-// TestStartSkipsAnExpiredSchedule pins what happens to an enabled schedule whose
-// cron never fires again. Create refuses one, so it reaches the store only by a
-// direct write: stored before its last date passed, or restored from a backup.
-// Start must skip it with a log line that says why, and run the others.
-func TestStartSkipsAnExpiredSchedule(t *testing.T) {
-	ctx := context.Background()
-	st := NewMemStore()
-	expired := Schedule{ID: uuid.New(), TaskName: "old", Cron: expiredCron, Enabled: true, CreatedAt: time.Unix(1, 0)}
-	valid := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 0 2 * * *", Enabled: true, CreatedAt: time.Unix(2, 0)}
-	if err := st.Save(ctx, expired); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// TestStartSkipsSchedulesItCannotRegister pins what happens to an enabled
+// schedule whose cron never fires again, or is invalid. Create refuses both, so
+// one reaches the store only by a direct write: stored before its last date
+// passed, by an older version, or restored from a backup. Start must skip it
+// with a log line that says why, and run the others.
+func TestStartSkipsSchedulesItCannotRegister(t *testing.T) {
+	tests := []struct {
+		name    string
+		cron    string
+		wantMsg string
+	}{
+		{name: "expired cron", cron: expiredCron, wantMsg: "skipping schedule: cron never fires again"},
+		// Not month 0: quartz expires it at once, which would hide whether the
+		// range check ran. Without the check, month 13 fires every 1 January.
+		{name: "cron with a value out of range", cron: "0 0 0 1 13,13 ?", wantMsg: "skipping schedule: cron is invalid"},
 	}
-	if err := st.Save(ctx, valid); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := NewMemStore()
+			bad := Schedule{ID: uuid.New(), TaskName: "old", Cron: tc.cron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+			valid := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 0 2 * * *", Enabled: true, CreatedAt: time.Unix(2, 0)}
+			if err := st.Save(ctx, bad); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := st.Save(ctx, valid); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 
-	log, buf := captureLogger()
-	enq := &fakeEnqueuer{}
-	s, err := New(Cfg{Store: st, Enqueuer: enq, Logger: log})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	s.newTrigger = cronAwareTrigger(10 * time.Millisecond)
-	if err := s.Start(ctx); err != nil {
-		t.Fatalf("expected the expired row to be skipped, not to fail Start: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = s.ShutDown(ctx)
-	})
+			log, buf := captureLogger()
+			enq := &fakeEnqueuer{}
+			s, err := New(Cfg{Store: st, Enqueuer: enq, Logger: log})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			s.newTrigger = cronAwareTrigger(10 * time.Millisecond)
+			if err := s.Start(ctx); err != nil {
+				t.Fatalf("expected the bad row to be skipped, not to fail Start: %v", err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = s.ShutDown(ctx)
+			})
 
-	for _, c := range waitForCalls(t, enq, 1) {
-		if c.name != valid.TaskName {
-			t.Errorf("expected only %q to fire, got %q", valid.TaskName, c.name)
-		}
-	}
-	if !strings.Contains(buf.String(), `msg="skipping schedule: cron never fires again" component=tempo/schedule scheduleId=`+expired.ID.String()) {
-		t.Errorf("expected the expired schedule to be logged as never firing again, got:\n%s", buf.String())
-	}
-	got, err := s.Get(ctx, expired.ID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !got.Enabled || got.NextFireAt != nil {
-		t.Errorf("expected the store untouched and no next fire, got Enabled=%v NextFireAt=%v", got.Enabled, got.NextFireAt)
+			for _, c := range waitForCalls(t, enq, 1) {
+				if c.name != valid.TaskName {
+					t.Errorf("expected only %q to fire, got %q", valid.TaskName, c.name)
+				}
+			}
+			if !strings.Contains(buf.String(), `level=WARN msg="`+tc.wantMsg+`" component=tempo/schedule scheduleId=`+bad.ID.String()) {
+				t.Errorf("expected the bad schedule to be logged with %q, got:\n%s", tc.wantMsg, buf.String())
+			}
+			got, err := s.Get(ctx, bad.ID)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !got.Enabled || got.NextFireAt != nil {
+				t.Errorf("expected the store untouched and no next fire, got Enabled=%v NextFireAt=%v", got.Enabled, got.NextFireAt)
+			}
+		})
 	}
 }
 
@@ -433,6 +449,20 @@ func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
 			cron:       "not a cron",
 			newTrigger: cronAwareTrigger(time.Hour),
 			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name:       "cron with a value out of range",
+			cron:       "0 0 0 1 13,13 ?",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name: "trigger builder that cannot parse the cron",
+			cron: "0 0 2 * * *",
+			newTrigger: func(string) (quartz.Trigger, error) {
+				return nil, fmt.Errorf("%w: boom", quartz.ErrCronParse)
+			},
+			wantMsg: "skipping schedule: cron is invalid",
 		},
 		{
 			name: "any other failure",

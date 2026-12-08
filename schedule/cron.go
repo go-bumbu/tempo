@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -146,7 +147,7 @@ func ValidateCron(expr string) error {
 	if strings.TrimSpace(expr) == "" {
 		return fmt.Errorf("schedule: %w: an expression is required", ErrInvalidCron)
 	}
-	if _, err := quartz.NewCronTrigger(NormalizeCron(expr)); err != nil {
+	if err := checkCron(NormalizeCron(expr)); err != nil {
 		return invalidCron(expr, err)
 	}
 	return nil
@@ -156,4 +157,140 @@ func ValidateCron(expr string) error {
 // keeping both in the chain.
 func invalidCron(expr string, detail error) error {
 	return fmt.Errorf("schedule: %w %q: %w", ErrInvalidCron, expr, detail)
+}
+
+// checkCron reports why expr, a cron in the Quartz form NormalizeCron returns,
+// cannot be used, or nil. ValidateCron runs it, and so does the Scheduler
+// before it builds a trigger, so a stored cron gets the same checks as the
+// input of Create and Update. The error is the reason alone; the callers wrap
+// it with ErrInvalidCron.
+//
+// go-quartz parses expr first, so the checks below see a valid Quartz cron of
+// 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They
+// catch what go-quartz parses but fires at a wrong time: a value outside its
+// field's range in a list (see fieldsInRange).
+func checkCron(expr string) error {
+	if err := quartz.ValidateCronExpression(expr); err != nil {
+		return err
+	}
+	// go-quartz splits on ASCII whitespace; a token holding any other space
+	// does not parse, so strings.Fields splits a valid cron the same way.
+	fields := strings.Fields(expr)
+	if len(fields) == 1 {
+		return nil // an @-descriptor
+	}
+	if reason := fieldsInRange(fields); reason != "" {
+		return errors.New(reason)
+	}
+	return nil
+}
+
+// monthNames are the names a Quartz month field takes, in any case, for 1 to 12.
+var monthNames = []string{"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
+
+// weekdayNames are the names a Quartz day-of-week field takes, in any case,
+// for 1 (Sunday) to 7.
+var weekdayNames = []string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
+
+// cronFields are the fields of a Quartz cron, in order: the range of numbers
+// each takes (names[0] is lo), the characters of a form cronValues does not
+// read, which the quartz parser checks against the range itself, and what the
+// field must name, for the message that refuses it.
+var cronFields = []struct {
+	lo, hi int
+	names  []string
+	skip   string
+	want   string
+}{
+	{lo: 0, hi: 59, want: "the seconds field must name seconds from 0 to 59 only"},
+	{lo: 0, hi: 59, want: "the minute field must name minutes from 0 to 59 only"},
+	{lo: 0, hi: 23, want: "the hour field must name hours from 0 to 23 only"},
+	{lo: 1, hi: 31, skip: "LW", want: "the day-of-month field must name days from 1 to 31 only"},
+	{lo: 1, hi: 12, names: monthNames, want: "the month field must name months from 1 to 12 only"},
+	// SUN to SAT: a 5-field cron numbers them 0 (or 7) to 6, its Quartz form 1 to 7
+	{lo: 1, hi: 7, names: weekdayNames, skip: "L#", want: "the day-of-week field must name days from SUN to SAT only"},
+}
+
+// fieldsInRange checks that every field of fields, a valid Quartz cron of 6 or
+// 7 fields, names numbers in its range only, and returns why one does not, or
+// "". The quartz parser takes a number out of its range in a list, and fires
+// it at another time: month 0 in the December before, month 13 in the January
+// after, day 0 on the last day of the month before, minute 60 at minute 0 of
+// the next hour, hour 25 at 1:00 of the next day, day of the week 8 on Sunday,
+// and day of the week 0 once, on a Saturday, after which the trigger expires.
+// The year field is not checked.
+func fieldsInRange(fields []string) string {
+	for i, c := range cronFields[:min(len(fields), len(cronFields))] {
+		if strings.ContainsAny(fields[i], c.skip) {
+			continue
+		}
+		if _, ok := cronValues(fields[i], c.lo, c.hi, c.names); !ok {
+			return c.want
+		}
+	}
+	return ""
+}
+
+// cronValues returns the numbers a field of a valid Quartz cron names, as the
+// quartz parser reads it: `*` and `?` name every one from lo to hi; a list
+// names those of its parts; a part is a number or a name (names[0] is lo), a
+// range `a-b`, or a step `a/n`, `*/n` or `a-b/n`, of which one with no end
+// runs to hi. ok is false on a field that names a number below lo or above hi,
+// as either end of a range or step, or that it cannot read. The quartz parser
+// refuses a field it cannot read, and a number out of its range alone, as an
+// end of a range or as the start of a step, but it takes one in a list, as
+// month 0 in `0,1` (see fieldsInRange).
+func cronValues(field string, lo, hi int, names []string) (values []int, ok bool) {
+	for part := range strings.SplitSeq(field, ",") {
+		from, to, step, ok := cronPart(part, lo, hi, names)
+		if !ok || from < lo || from > hi || to < lo || to > hi {
+			return nil, false
+		}
+		for v := from; v <= to; v += step {
+			values = append(values, v)
+		}
+	}
+	return values, true
+}
+
+// cronPart reads one part of a list of a Quartz cron field (see cronValues):
+// the numbers from from to to, every step of them.
+func cronPart(part string, lo, hi int, names []string) (from, to, step int, ok bool) {
+	span, stepText, hasStep := strings.Cut(part, "/")
+	step = 1
+	if hasStep {
+		n, err := strconv.Atoi(stepText)
+		if err != nil || n < 1 {
+			return 0, 0, 0, false
+		}
+		step = n
+	}
+	if span == "*" || span == "?" {
+		return lo, hi, step, true
+	}
+	if first, last, isRange := strings.Cut(span, "-"); isRange {
+		from, okFrom := cronNumber(first, lo, names)
+		to, okTo := cronNumber(last, lo, names)
+		return from, to, step, okFrom && okTo
+	}
+	from, ok = cronNumber(span, lo, names)
+	if !hasStep {
+		return from, from, step, ok
+	}
+	return from, hi, step, ok
+}
+
+// cronNumber reads a number, or a name of names, the first of which is lo.
+// Like the quartz parser, it reads a number with strconv.Atoi, so a sign is
+// taken: +5 is 5.
+func cronNumber(s string, lo int, names []string) (int, bool) {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n, true
+	}
+	for i, name := range names {
+		if strings.EqualFold(s, name) {
+			return lo + i, true
+		}
+	}
+	return 0, false
 }

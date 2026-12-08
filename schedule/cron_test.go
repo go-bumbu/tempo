@@ -137,6 +137,9 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 			if got := fireDays(t, expr); !slices.Equal(got, tc.days) {
 				t.Errorf("%q fires on %v, want %v", expr, got, tc.days)
 			}
+			if err := ValidateCron("0 3 * * " + tc.dow); err != nil {
+				t.Errorf("ValidateCron(%q) = %v, want nil", "0 3 * * "+tc.dow, err)
+			}
 		})
 	}
 }
@@ -241,6 +244,77 @@ func TestValidateCron(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestValidateCronRefusesOutOfRangeValues pins that a value outside its
+// field's range is refused anywhere in the field. go-quartz refuses one written
+// alone, but takes it in a list and then fires at another time.
+func TestValidateCronRefusesOutOfRangeValues(t *testing.T) {
+	const (
+		second  = "the seconds field must name seconds from 0 to 59 only"
+		minute  = "the minute field must name minutes from 0 to 59 only"
+		hour    = "the hour field must name hours from 0 to 23 only"
+		day     = "the day-of-month field must name days from 1 to 31 only"
+		month   = "the month field must name months from 1 to 12 only"
+		weekday = "the day-of-week field must name days from SUN to SAT only"
+	)
+	tests := []struct {
+		name string
+		expr string
+		want string // the reason in the message; "" when go-quartz refuses it
+	}{
+		{name: "month 0", expr: "0 0 0 1 0,0 ?", want: month},
+		{name: "month 0, unix", expr: "0 0 1 0,0 *", want: month},
+		{name: "day of month 0", expr: "0 0 0 0,0 * ?", want: day},
+		{name: "day of month 0, unix", expr: "0 0 0,0 * *", want: day},
+		{name: "month 13", expr: "0 0 0 1 13,13 ?", want: month},
+		{name: "month 13, unix", expr: "0 0 1 13,13 *", want: month},
+		{name: "minute 60", expr: "0 0,60 0 * * ?", want: minute},
+		{name: "minute 60, unix", expr: "0,60 0 * * *", want: minute},
+		{name: "hour 25 and 26", expr: "0 0 25,26 * * ?", want: hour},
+		{name: "hour 25 and 26, unix", expr: "0 25,26 * * *", want: hour},
+		{name: "quartz day of week 0", expr: "0 0 0 ? * 0,1", want: weekday},
+		{name: "quartz day of week 8", expr: "0 0 0 ? * 8,8", want: weekday},
+		{name: "unix day of week 8 is not translated", expr: "0 0 * * 8,8", want: weekday},
+		{name: "second 60", expr: "0,60 0 0 * * ?", want: second},
+		{name: "a sign does not hide a value", expr: "0 0 0 1,+40 * ?", want: day},
+		{name: "end of a range in a list", expr: "0 0 0 1,5-32 * ?"},
+		{name: "start of a step in a list", expr: "0 0 0 1,0/5 * ?"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateCron(tc.expr)
+			if !errors.Is(err, ErrInvalidCron) {
+				t.Fatalf("ValidateCron(%q) = %v, want ErrInvalidCron", tc.expr, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("expected the error to say %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestValidateCronAcceptsValuesInRange pins forms the range check must not
+// refuse.
+func TestValidateCronAcceptsValuesInRange(t *testing.T) {
+	for _, expr := range []string{
+		"0 0 * * 0,1",    // unix Sunday and Monday
+		"0 0 * * 1-7",    // unix Monday to Sunday
+		"0 0 * * 5-7",    // unix Friday to Sunday
+		"0 0 0 +5 * ?",   // quartz reads +5 as 5
+		"0,30 * * * * *", // a list in the seconds field
+		"*/15 * * * *",
+		"0 0 0 1-31/2 1-12 ?",
+		"@daily", "@weekly", "@monthly", "@yearly", "@hourly",
+		"0 15 10 L * ?", "0 15 10 L-2 * ?", "0 0 12 LW * ?", "0 0 12 15W * ?",
+		"0 15 10 ? * 6L", "0 15 10 ? * 6#3",
+		"0 0 0 1 JAN,dec ?", "0 0 0 ? * mon-FRI", "0 0 0 ? JUL SUN,sat",
+		"0 0 0\t1 * ?", "0  0  0 1 * ?",
+	} {
+		if err := ValidateCron(expr); err != nil {
+			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)
+		}
+	}
 }
 
 func TestNormalizeCronIsIdempotent(t *testing.T) {

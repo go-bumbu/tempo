@@ -97,8 +97,8 @@ schedule's cron has no fire time left, for example `0 0 0 1 1 ? 2020`, whose
 year field holds only past years. The write is undone, so the store keeps what
 it held before. The error also matches `quartz.ErrTriggerExpired`, but match
 `schedule.ErrCronExpired` so you need not import go-quartz. `ValidateCron`
-checks syntax only and accepts such a cron, and a disabled schedule may store
-one.
+does not check whether a cron has expired, so it accepts such a cron, and a
+disabled schedule may store one.
 
 When `Update`, `SetEnabled` or `Delete` fails after it changed the store or the
 job, it puts back the previous schedule and its job; when `Create` fails after
@@ -155,8 +155,19 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   is stored as `2/2` and fires Mon, Wed, Fri, while `1-7/2` also fires on
   Sunday.
 - A step applies to its own list element: `1-3/2,5` fires Mon, Wed, Fri.
+- Each field takes values in its range only: seconds and minutes 0-59, hours
+  0-23, day of month 1-31, month 1-12 or `JAN`-`DEC`, and day of week 1-7 or
+  `SUN`-`SAT` in the Quartz form (0-7 in the 5-field form, translated first).
+  A value outside it is refused wherever it appears: alone, in a list, at
+  either end of a range, or at the start of a step. go-quartz alone takes one
+  in a list and fires at another time, so `0,60 0 * * *` would fire at 01:00;
+  it is refused. `L`, `W` and `#` forms are left to go-quartz, and the
+  @-descriptors (`@daily`, `@weekly`, `@monthly`, `@yearly`, `@hourly`) are
+  accepted.
 - Validate user input with `schedule.ValidateCron(expr)` before storing it.
-  `Create` and `Update` validate too. Every refusal wraps
+  `Create` and `Update` validate too, and the scheduler checks a stored cron
+  the same way before it registers it, so `Start`, `Reload` and `SetEnabled`
+  skip or refuse a stored one that fails. Every refusal wraps
   `schedule.ErrInvalidCron`, and its message says why.
   `schedule.NormalizeCron(expr)` returns the stored form.
 

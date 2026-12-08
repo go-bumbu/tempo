@@ -243,9 +243,15 @@ func jobKey(id uuid.UUID) *quartz.JobKey {
 	return quartz.NewJobKey(id.String())
 }
 
-// scheduleLocked registers sch with quartz. Caller must hold mu.
+// scheduleLocked registers sch with quartz. It checks the cron as ValidateCron
+// does first, since a stored cron may never have passed ValidateCron. Caller
+// must hold mu.
 func (s *Scheduler) scheduleLocked(sch Schedule) error {
-	trigger, err := s.newTrigger(NormalizeCron(sch.Cron))
+	expr := NormalizeCron(sch.Cron)
+	if err := checkCron(expr); err != nil {
+		return invalidCron(sch.Cron, err)
+	}
+	trigger, err := s.newTrigger(expr)
 	if err != nil {
 		if errors.Is(err, quartz.ErrCronParse) {
 			return invalidCron(sch.Cron, err)
