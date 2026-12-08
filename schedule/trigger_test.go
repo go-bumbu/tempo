@@ -753,6 +753,12 @@ func TestTriggerFiresAfterADaylightSavingGap(t *testing.T) {
 	newYork := loadLocation(t, "America/New_York")
 	azores := loadLocation(t, "Atlantic/Azores")
 	santiago := loadLocation(t, "America/Santiago")
+	berlin := loadLocation(t, "Europe/Berlin")
+	havana := loadLocation(t, "America/Havana")
+	cet := time.FixedZone("CET", 3600)
+	cest := time.FixedZone("CEST", 2*3600)
+	cst := time.FixedZone("CST", -5*3600)
+	cdt := time.FixedZone("CDT", -4*3600)
 	tests := []struct {
 		fireCase
 		loc *time.Location
@@ -808,6 +814,27 @@ func TestTriggerFiresAfterADaylightSavingGap(t *testing.T) {
 				},
 			},
 			loc: santiago,
+		},
+		{
+			// Berlin skips 02:00 CET to 03:00 CEST on 2026-03-29. East of
+			// UTC, go-quartz gets it right.
+			fireCase: fireCase{
+				name: "every 5 minutes in Berlin",
+				cron: "0 */5 * * * ?",
+				from: time.Date(2026, 3, 29, 1, 55, 0, 0, cet),
+				want: []time.Time{time.Date(2026, 3, 29, 3, 0, 0, 0, cest), time.Date(2026, 3, 29, 3, 5, 0, 0, cest)},
+			},
+			loc: berlin,
+		},
+		{
+			// Havana skips midnight, CST to CDT, on 2026-03-08.
+			fireCase: fireCase{
+				name: "every half hour at midnight in Havana",
+				cron: "0 0,30 * * * ?",
+				from: time.Date(2026, 3, 7, 23, 30, 0, 0, cst),
+				want: []time.Time{time.Date(2026, 3, 8, 1, 0, 0, 0, cdt), time.Date(2026, 3, 8, 1, 30, 0, 0, cdt)},
+			},
+			loc: havana,
 		},
 		{
 			fireCase: fireCase{
@@ -1326,6 +1353,18 @@ func TestTriggerFiresAtADaylightSavingChangeLongAfterTheSearchStarts(t *testing.
 				cron: "0 30 2 ? 10 1L",
 				from: time.Date(2025, 10, 26, 2, 30, 0, 0, cest),
 				want: []time.Time{time.Date(2026, 10, 25, 2, 30, 0, 0, cest), time.Date(2027, 10, 31, 2, 30, 0, 0, cest)},
+			},
+			loc: berlin,
+		},
+		{
+			// A fire at the first instant of the repeated hour: the search
+			// in the fixed offset starts the instant before 02:00 CEST, so
+			// it does not skip that fire. go-quartz: 02:00 CET.
+			fireCase: fireCase{
+				name: "02:00 on the last Sunday of October, chained from the year before",
+				cron: "0 0 2 ? 10 1L",
+				from: time.Date(2025, 10, 26, 4, 0, 0, 0, cet),
+				want: []time.Time{time.Date(2026, 10, 25, 2, 0, 0, 0, cest), time.Date(2027, 10, 31, 2, 0, 0, 0, cest)},
 			},
 			loc: berlin,
 		},

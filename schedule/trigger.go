@@ -42,9 +42,12 @@ import (
 // go-quartz builds each fire with time.Date, which resolves a wall time that a
 // daylight saving change skips or repeats to one instant or the other, a
 // different one each side of UTC, so go-quartz fires early or late there, or
-// reports expired. When the search starts near a change, or go-quartz fires
-// near one, however far ahead, cronTrigger asks go-quartz again in a zone with
-// the fixed offset in effect before that change, which goes on in wall time
+// reports expired. When the search starts near a change, cronTrigger asks
+// go-quartz again in a zone with the fixed offset of the time it starts from:
+// the offset before the change, or the one after it for a search that starts
+// in the second pass of a repeated hour. When go-quartz fires near a later
+// change, however far ahead, cronTrigger asks again in the fixed offset in
+// effect before that change. In a fixed offset, go-quartz goes on in wall time
 // (see quartzNext): a fire in a skipped hour comes the length of the gap
 // later, and only the first of several in that hour fires; a repeated hour
 // fires once, in its first pass, unless the search starts in its second pass,
@@ -373,7 +376,12 @@ func fixedOffsetLimit(at time.Time, next int64, err error) (int64, bool) {
 // repeats, and limit, the instant from which a fire found in at's fixed offset
 // is wrong: the change, or for one that skips wall time, the change plus delta,
 // as the wall times it skips come delta later. For a zone with no change after
-// at, the change is zero and there is no limit.
+// at, the change is zero and there is no limit. Past the last change a zone's
+// data lists, as after 2037, ZoneBounds also stops at the end of each year,
+// where the offset does not change: there delta is 0, which callers take as no
+// change, and limit is that year end, so a fire found in at's fixed offset
+// after it gives way to go-quartz's, which quartzNext checks as it checks any
+// later fire.
 func nextChange(at time.Time) (time.Time, time.Duration, int64) {
 	_, end := at.ZoneBounds()
 	if end.IsZero() {
