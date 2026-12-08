@@ -487,6 +487,7 @@ func TestDatesExistLeavesRangesToFieldsInRange(t *testing.T) {
 		{"0", "0", "0", "32", "2", "?"},
 		{"0", "0", "0", "31", "13", "?"},
 		{"0", "0", "0", "29", "2", "?", "2263"},
+		{"0", "0", "0", "L-30", "13", "?"},
 	} {
 		if reason := datesExist(fields); reason != "" {
 			t.Errorf("datesExist(%q) = %q, want \"\"", fields, reason)

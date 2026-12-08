@@ -254,9 +254,8 @@ func invalidCron(expr string, detail error) error {
 // catch what go-quartz parses but fires at a wrong time: a value outside its
 // field's range in a list, or a year after MaxCronYear (see fieldsInRange),
 // and a date that never exists, as 30 February or L-30 in February (see
-// datesExist). They also
-// catch a d#5 cron whose year field names no month with a fifth d, which
-// crashes go-quartz (see fifthWeekdayExists).
+// datesExist). They also catch a d#5 cron whose year field names no month
+// with a fifth d, which crashes go-quartz (see fifthWeekdayExists).
 func checkCron(expr string) error {
 	if err := quartz.ValidateCronExpression(expr); err != nil {
 		return err

@@ -188,7 +188,8 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
   A value outside it is refused wherever it appears: alone, in a list, at
   either end of a range, or at the start of a step. go-quartz alone takes one
   in a list and fires at another time, so `0,60 0 * * *` would fire at 01:00;
-  it is refused. `L`, `W` and `#` forms are left to go-quartz, and the
+  it is refused. `L`, `W` and `#` forms are left to go-quartz, though `L-n`
+  and `d#5` are still checked for a date that exists (next items), and the
   @-descriptors (`@daily`, `@weekly`, `@monthly`, `@yearly`, `@hourly`) are
   accepted.
 - A cron must name a date that exists. One where no day of the day-of-month
