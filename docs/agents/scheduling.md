@@ -44,7 +44,7 @@ shutdown stop the scheduler before the runner.
 type Schedule struct {
 	ID        uuid.UUID
 	TaskName  string          // the task enqueued on every fire
-	Cron      string          // 5-field Unix or 6-field Quartz
+	Cron      string          // 5-field Unix, or Quartz: 6 fields, 7 with a year
 	Params    json.RawMessage // handed to the task verbatim on every fire
 	Enabled   bool
 	CreatedAt time.Time
@@ -140,6 +140,13 @@ if err != nil && !errors.Is(err, schedule.ErrScheduleExists) {
 - Both forms are accepted: 5-field Unix (`min hour dom month dow`) and 6-field
   Quartz, which has seconds first. What is stored, and returned, is the 6-field
   form: `0 2 * * *` comes back as `0 0 2 * * *`.
+- The Quartz form takes an optional 7th field, the year, stored as written:
+  `0 0 0 1 1 ? 2027` fires once, on 1 January 2027. Its years run from 1970 to
+  `schedule.MaxCronYear`, 2261. go-quartz keeps fire times as int64
+  nanoseconds, which end on 2262-04-11, so a later year would fire at a wrong
+  time (`2263` fires in 1678). A year after 2261 is refused anywhere in the
+  field: `2263`, `2260-2263`, `2261,2262` and `2262/2`. `*` and an open step
+  that starts by 2261, such as `2027/2`, are accepted.
 - In the 5-field form, day-of-week numbers are translated from Unix (0 or
   7 is Sunday) to Quartz (1 is Sunday). Quartz-only tokens (`L`, `5L`, `1#2`)
   are not translated, so in a 5-field expression they keep Quartz numbering:

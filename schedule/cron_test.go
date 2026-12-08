@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -291,6 +292,31 @@ func TestValidateCronRefusesOutOfRangeValues(t *testing.T) {
 				t.Errorf("expected the error to say %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+// TestValidateCronYearField pins the year field's range, 1970 to MaxCronYear.
+// go-quartz takes years up to 3940, but a fire time after 2262-04-11 wraps to
+// a wrong one: 2263 fires in 1678. An open step and * fire correctly until
+// then, so they stay accepted.
+func TestValidateCronYearField(t *testing.T) {
+	want := fmt.Sprintf("the year field must name years from 1970 to %d only", MaxCronYear)
+	for _, year := range []string{"2263", "3940", "2260-2263", "2261,2262", "2262/2"} {
+		expr := "0 0 0 1 1 ? " + year
+		err := ValidateCron(expr)
+		if !errors.Is(err, ErrInvalidCron) {
+			t.Errorf("ValidateCron(%q) = %v, want ErrInvalidCron", expr, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected the error to say %q, got %v", want, err)
+		}
+	}
+	for _, year := range []string{"2261", "2027-2261", "*", "2027/2", "2027/300"} {
+		expr := "0 0 0 1 1 ? " + year
+		if err := ValidateCron(expr); err != nil {
+			t.Errorf("ValidateCron(%q) = %v, want nil", expr, err)
+		}
 	}
 }
 

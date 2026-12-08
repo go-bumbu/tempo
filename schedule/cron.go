@@ -10,6 +10,14 @@ import (
 	"github.com/reugn/go-quartz/quartz"
 )
 
+// MaxCronYear is the last year the year field of a cron may name. go-quartz
+// keeps fire times as int64 Unix nanoseconds, which end on 2262-04-11: a later
+// fire time wraps around to a wrong one (2263 to 1678, 3940 to 2186), though
+// go-quartz parses years up to 3940. 2261 is the last year every fire time of
+// which fits; 2262 would fire wrong after April 11. Past 2262-04-11 no cron
+// fires correctly, with a year field or without one.
+const MaxCronYear = 2261
+
 // NormalizeCron converts a 5-field Unix cron expression
 // (minute hour day-of-month month day-of-week) into the 6-field Quartz form
 // (second minute hour day-of-month month day-of-week) by prepending a zero
@@ -168,7 +176,7 @@ func invalidCron(expr string, detail error) error {
 // go-quartz parses expr first, so the checks below see a valid Quartz cron of
 // 6 or 7 fields, or an @-descriptor such as @daily, which needs no check. They
 // catch what go-quartz parses but fires at a wrong time: a value outside its
-// field's range in a list (see fieldsInRange).
+// field's range in a list, or a year after MaxCronYear (see fieldsInRange).
 func checkCron(expr string) error {
 	if err := quartz.ValidateCronExpression(expr); err != nil {
 		return err
@@ -209,6 +217,7 @@ var cronFields = []struct {
 	{lo: 1, hi: 12, names: monthNames, want: "the month field must name months from 1 to 12 only"},
 	// SUN to SAT: a 5-field cron numbers them 0 (or 7) to 6, its Quartz form 1 to 7
 	{lo: 1, hi: 7, names: weekdayNames, skip: "L#", want: "the day-of-week field must name days from SUN to SAT only"},
+	{lo: 1970, hi: MaxCronYear, want: fmt.Sprintf("the year field must name years from 1970 to %d only", MaxCronYear)},
 }
 
 // fieldsInRange checks that every field of fields, a valid Quartz cron of 6 or
@@ -218,9 +227,13 @@ var cronFields = []struct {
 // after, day 0 on the last day of the month before, minute 60 at minute 0 of
 // the next hour, hour 25 at 1:00 of the next day, day of the week 8 on Sunday,
 // and day of the week 0 once, on a Saturday, after which the trigger expires.
-// The year field is not checked.
+// The year field takes years up to MaxCronYear anywhere in it, though the
+// quartz parser takes them up to 3940: a later one fires at a wrong time. A
+// step with no end (`2027/2`, `*/5`) is taken, so only its start counts, and
+// `2262/2` is refused: go-quartz fills it up to 3940, as it does `*`, so its
+// fire times after 2261 wrap as those of `*` do (see MaxCronYear).
 func fieldsInRange(fields []string) string {
-	for i, c := range cronFields[:min(len(fields), len(cronFields))] {
+	for i, c := range cronFields[:len(fields)] {
 		if strings.ContainsAny(fields[i], c.skip) {
 			continue
 		}
@@ -239,7 +252,8 @@ func fieldsInRange(fields []string) string {
 // as either end of a range or step, or that it cannot read. The quartz parser
 // refuses a field it cannot read, and a number out of its range alone, as an
 // end of a range or as the start of a step, but it takes one in a list, as
-// month 0 in `0,1` (see fieldsInRange).
+// month 0 in `0,1` (see fieldsInRange). Its year range runs to 3940, past the
+// hi of a year field, MaxCronYear.
 func cronValues(field string, lo, hi int, names []string) (values []int, ok bool) {
 	for part := range strings.SplitSeq(field, ",") {
 		from, to, step, ok := cronPart(part, lo, hi, names)
