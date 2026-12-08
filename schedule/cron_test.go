@@ -106,10 +106,18 @@ func TestNormalizeCronDayOfWeekFireDays(t *testing.T) {
 		{dow: "0-7/1", want: "1,2,3,4,5,6,7", days: everyDay},
 		{dow: "MON-7/2", want: "2,4,6,1", days: []time.Weekday{sun, mon, wed, fri}},
 
-		// Sunday spelled as 7 or SUN at both ends stays one day.
+		// SUN at the start of a range that ends in 7 or SUN opens the week, as 0 does.
+		{dow: "SUN-7", want: "1-7", days: everyDay},
+		{dow: "sun-7", want: "1-7", days: everyDay},
+		{dow: "SUN-07", want: "1-7", days: everyDay},
+		{dow: "SUN-SUN", want: "1-7", days: everyDay},
+		{dow: "SUN-7/2", want: "1,3,5,7", days: []time.Weekday{sun, tue, thu, sat}},
+		{dow: "Sun-sun/2", want: "1,3,5,7", days: []time.Weekday{sun, tue, thu, sat}},
+
+		// Sunday spelled as 7 at the start stays one day.
 		{dow: "7-7", want: "1-1", days: []time.Weekday{sun}},
 		{dow: "7-SUN", want: "1-SUN", days: []time.Weekday{sun}},
-		{dow: "SUN-SUN", want: "SUN-SUN", days: []time.Weekday{sun}},
+		{dow: "SUN-3", want: "SUN-4", days: []time.Weekday{sun, mon, tue, wed}},
 
 		// A leading zero does not hide Sunday: 07 is 7.
 		{dow: "0-07", want: "1-7", days: everyDay},
