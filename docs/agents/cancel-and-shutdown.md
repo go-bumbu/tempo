@@ -80,9 +80,8 @@ What happens when it is called:
 
 1. The runner's context is canceled, so every running task's ctx is canceled.
 2. **Waiting tasks are claimed and run on that already-canceled context** before
-   the workers exit (known issue, tracked in `TODO.md` as "keep waiting tasks
-   waiting on ShutDown"). A cancel-aware handler returns at once and the task
-   ends `canceled`; a handler that ignores ctx runs to completion during the
+   the workers exit (known issue). A cancel-aware handler returns at once and
+   the task ends `canceled`; a handler that ignores ctx runs to completion during the
    shutdown. Nothing stays `waiting`, so with `dbqueue` a graceful restart
    finds no waiting work to resume. If queued work must survive a deploy,
    record it in your own store and enqueue it again at startup.

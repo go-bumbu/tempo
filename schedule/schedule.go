@@ -30,6 +30,16 @@ var (
 	ErrScheduleNotFound = errors.New("schedule not found")
 	// ErrScheduleExists is returned by Create when the supplied id is already taken.
 	ErrScheduleExists = errors.New("schedule already exists")
+	// ErrCronExpired is returned by Create, Update and SetEnabled when an enabled
+	// schedule's cron has no fire time left, for example a year field of past
+	// years only. The save is undone. The error also matches
+	// quartz.ErrTriggerExpired.
+	ErrCronExpired = errors.New("cron never fires again")
+	// ErrInvalidCron is returned by ValidateCron, Create and Update for a cron
+	// expression the Scheduler cannot use, and by SetEnabled for a stored one.
+	// The message says why. Reload logs a stored one and skips it. When the
+	// expression does not parse, the error also matches quartz.ErrCronParse.
+	ErrInvalidCron = errors.New("invalid cron expression")
 	// ErrNotStarted is returned by write methods called before Start.
 	ErrNotStarted = errors.New("scheduler not started")
 	// ErrUnsafeStop is returned when ShutDown's context expires before all
@@ -59,11 +69,15 @@ type Schedule struct {
 
 // ScheduleInfo is a Schedule plus the one thing a caller cannot derive itself.
 //
-// An Enabled schedule with a nil NextFireAt is not running. That is the only
-// signal available for a row Reload warn-skipped because its cron no longer
-// parses: the store still says Enabled: true, since Reload does not write, while
-// List and Get report no next fire time because no job was registered. Treat the
-// combination as "broken cron" and re-save the schedule to clear it.
+// After Start, an Enabled schedule with a nil NextFireAt is not running. That is
+// the only signal for a row Reload warn-skipped: the store still says Enabled:
+// true, since Reload does not write, while List and Get report no next fire time
+// because no job is registered. Usually the cron is invalid (ValidateCron
+// fails; fix the cron and re-save the schedule) or it never fires again (its
+// dates have all passed; give it a new cron or disable it). Any other
+// registration failure is logged as a plain "skipping schedule" with the error.
+// A running schedule also drops its job after its cron's last fire, and that
+// logs nothing. Before Start, every schedule has a nil NextFireAt.
 type ScheduleInfo struct {
 	Schedule
 	// NextFireAt is read from the live trigger. It is nil — and omitted from the

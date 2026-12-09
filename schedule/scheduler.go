@@ -27,7 +27,17 @@ type Cfg struct {
 	// Location is the timezone cron expressions are evaluated in, server-wide.
 	// Nil uses time.Local.
 	Location *time.Location
+	// MisfireThreshold is how late a fire may start and still run, as when a
+	// GC pause, load or a host sleep holds the scheduler past a fire's time.
+	// A fire later than that is skipped, and the next one computed from now.
+	// The fires due after a late one, up to now, run too, one after another:
+	// with the default, a cron that fires every 10 seconds, held 35 seconds,
+	// fires 4 times at once. Zero uses one minute; it must not be negative.
+	MisfireThreshold time.Duration
 }
+
+// defaultMisfireThreshold is the MisfireThreshold a zero Cfg gets.
+const defaultMisfireThreshold = time.Minute
 
 // Scheduler fires tempo tasks on a cron timetable. It owns the write path: a
 // Create, Update, SetEnabled or Delete both persists the change and updates the
@@ -77,7 +87,14 @@ func New(cfg Cfg) (*Scheduler, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	qs, err := quartz.NewStdScheduler()
+	misfire := cfg.MisfireThreshold
+	switch {
+	case misfire < 0:
+		return nil, errors.New("schedule: misfire threshold must not be negative")
+	case misfire == 0:
+		misfire = defaultMisfireThreshold
+	}
+	qs, err := quartz.NewStdScheduler(quartz.WithOutdatedThreshold(misfire))
 	if err != nil {
 		return nil, fmt.Errorf("schedule: create quartz scheduler: %w", err)
 	}
@@ -88,7 +105,11 @@ func New(cfg Cfg) (*Scheduler, error) {
 		enq:   cfg.Enqueuer,
 		log:   log,
 		newTrigger: func(expr string) (quartz.Trigger, error) {
-			return quartz.NewCronTriggerWithLoc(expr, loc)
+			trigger, err := newCronTrigger(expr, loc)
+			if err != nil {
+				return nil, err // not a nil *cronTrigger in a non-nil interface
+			}
+			return trigger, nil
 		},
 		life:       life,
 		lifeCancel: lifeCancel,
@@ -112,8 +133,11 @@ func New(cfg Cfg) (*Scheduler, error) {
 // Start returns an error when the store cannot be read: a scheduler silently
 // running with no schedules is worse than one that refuses to boot. A failed
 // Start leaves the Scheduler stopped rather than half-up, so a retry genuinely
-// retries. Individual rows whose cron no longer parses are skipped with a
-// warning. Calling Start again after it has succeeded is a no-op.
+// retries. Individual rows that cannot be registered are skipped with a
+// warning, as Reload describes: "skipping schedule: cron is invalid",
+// "skipping schedule: cron never fires again", or a plain "skipping schedule"
+// with the error for any other registration failure. Calling Start again after
+// it has succeeded is a no-op.
 func (s *Scheduler) Start(ctx context.Context) error {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil
@@ -158,8 +182,14 @@ func (s *Scheduler) Wait() {
 
 // Reload rebuilds the running jobs from the store. Use it after something other
 // than this Scheduler wrote to the store — a backup restore, manual SQL. Rows
-// whose cron no longer parses are skipped with a warning rather than failing the
-// whole reload, since the store may have been written by an older version.
+// that cannot be registered are skipped with a warning rather than failing the
+// whole reload. The warning says why: "skipping schedule: cron is invalid"
+// (ValidateCron refuses it), since the store may have been written by an older
+// version or by hand, or
+// "skipping schedule: cron never fires again", since its dates may have passed
+// while it was stored. Any other registration failure is logged as a plain
+// "skipping schedule" with the error. Reload does not write to the store, so a
+// skipped row stays Enabled.
 func (s *Scheduler) Reload(ctx context.Context) error {
 	list, err := s.store.List(ctx)
 	if err != nil {
@@ -175,7 +205,14 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 			continue
 		}
 		if err := s.scheduleLocked(sch); err != nil {
-			s.log.Warn("skipping schedule",
+			msg := "skipping schedule"
+			switch {
+			case errors.Is(err, ErrCronExpired):
+				msg = "skipping schedule: cron never fires again"
+			case errors.Is(err, ErrInvalidCron):
+				msg = "skipping schedule: cron is invalid"
+			}
+			s.log.Warn(msg,
 				slog.String("component", "tempo/schedule"),
 				slog.String("scheduleId", sch.ID.String()),
 				slog.String("task", sch.TaskName),
@@ -227,11 +264,20 @@ func jobKey(id uuid.UUID) *quartz.JobKey {
 	return quartz.NewJobKey(id.String())
 }
 
-// scheduleLocked registers sch with quartz. Caller must hold mu.
+// scheduleLocked registers sch with quartz. It checks the cron as ValidateCron
+// does first, since a stored cron may never have passed ValidateCron. Caller
+// must hold mu.
 func (s *Scheduler) scheduleLocked(sch Schedule) error {
-	trigger, err := s.newTrigger(NormalizeCron(sch.Cron))
+	expr, err := quartzCron(sch.Cron)
 	if err != nil {
-		return fmt.Errorf("schedule: invalid cron expression %q: %w", sch.Cron, err)
+		return invalidCron(sch.Cron, err)
+	}
+	trigger, err := s.newTrigger(expr)
+	if err != nil {
+		if errors.Is(err, quartz.ErrCronParse) {
+			return invalidCron(sch.Cron, err)
+		}
+		return fmt.Errorf("schedule: build trigger for cron %q: %w", sch.Cron, err)
 	}
 	job := &enqueueJob{
 		schedID:  sch.ID,
@@ -241,6 +287,10 @@ func (s *Scheduler) scheduleLocked(sch Schedule) error {
 		log:      s.log,
 	}
 	if err := s.qs.ScheduleJob(quartz.NewJobDetail(job, jobKey(sch.ID)), trigger); err != nil {
+		if errors.Is(err, quartz.ErrTriggerExpired) {
+			// Keep the quartz error in the chain for callers that match it.
+			return fmt.Errorf("schedule: register job %s: %w: %w", sch.ID, ErrCronExpired, err)
+		}
 		return fmt.Errorf("schedule: register job %s: %w", sch.ID, err)
 	}
 	return nil
@@ -285,9 +335,9 @@ func (s *Scheduler) infoLocked(sch Schedule) ScheduleInfo {
 }
 
 // Create persists a new schedule and registers it when enabled. The cron
-// expression is validated first, so an invalid one never reaches the store, and
-// the normalized 6-field Quartz form is what gets stored — not the string
-// submitted, so a 5-field "0 2 * * *" comes back as "0 0 2 * * *". An empty ID
+// expression is validated first, so an invalid one never reaches the store. A
+// 5-field cron is stored in its 6-field Quartz form, so "0 2 * * *" comes back
+// as "0 0 2 * * *"; a 6- or 7-field one is stored as written. An empty ID
 // is generated; a supplied one is honoured, which lets a restore keep its ids.
 // If registration fails after the save, the save is undone.
 func (s *Scheduler) Create(ctx context.Context, sch Schedule) (ScheduleInfo, error) {
@@ -334,8 +384,8 @@ func (s *Scheduler) Create(ctx context.Context, sch Schedule) (ScheduleInfo, err
 }
 
 // Update replaces the schedule identified by sch.ID and re-registers it. Like
-// Create, it stores the normalized 6-field Quartz cron rather than the string
-// submitted. CreatedAt is preserved. If registration fails after the save, the
+// Create, it stores a 5-field cron in its 6-field Quartz form, and a 6- or
+// 7-field one as written. CreatedAt is preserved. If registration fails after the save, the
 // previous record is restored.
 func (s *Scheduler) Update(ctx context.Context, sch Schedule) (ScheduleInfo, error) {
 	if err := s.requireStarted(); err != nil {
@@ -417,10 +467,7 @@ func (s *Scheduler) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := s.store.Delete(ctx, id); err != nil {
 		// Put the job back, so the store and the running jobs stay in step.
 		if applyErr := s.applyLocked(prev); applyErr != nil {
-			s.log.Error("could not restore the job after a failed delete",
-				slog.String("component", "tempo/schedule"),
-				slog.String("scheduleId", id.String()),
-				slog.String("error", applyErr.Error()))
+			s.logRestoreFailure(ctx, "could not restore the job after a failed delete", id, applyErr)
 		}
 		return fmt.Errorf("schedule: delete %s: %w", id, err)
 	}
@@ -456,9 +503,27 @@ func (s *Scheduler) rollbackLocked(ctx context.Context, prev Schedule) {
 			slog.String("error", err.Error()))
 	}
 	if err := s.applyLocked(prev); err != nil {
-		s.log.Error("could not restore the previous job",
-			slog.String("component", "tempo/schedule"),
-			slog.String("scheduleId", prev.ID.String()),
-			slog.String("error", err.Error()))
+		s.logRestoreFailure(ctx, "could not restore the previous job", prev.ID, err)
 	}
+}
+
+// logRestoreFailure logs a failed re-registration of a schedule's previous job
+// at Error with msg. An expired or invalid cron is the exception, logged at
+// Info: quartz drops a trigger after its last fire, and Reload skips an expired
+// or invalid one, so the store and the running jobs are still in step. The
+// previous schedule had no job before the write either, except when the last
+// fire of an expired one was due during the write; that fire is lost, like any
+// missed fire.
+func (s *Scheduler) logRestoreFailure(ctx context.Context, msg string, id uuid.UUID, err error) {
+	level := slog.LevelError
+	switch {
+	case errors.Is(err, ErrCronExpired):
+		level, msg = slog.LevelInfo, "previous schedule has expired; nothing to restore"
+	case errors.Is(err, ErrInvalidCron):
+		level, msg = slog.LevelInfo, "previous schedule's cron is invalid; nothing to restore"
+	}
+	s.log.Log(ctx, level, msg,
+		slog.String("component", "tempo/schedule"),
+		slog.String("scheduleId", id.String()),
+		slog.String("error", err.Error()))
 }

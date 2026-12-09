@@ -16,6 +16,9 @@
 docs/superpowers
 .superpowers
 
+# galdr CLI config of this checkout
+.galdr.yaml
+
 
 # Test binary, build with `go test -c`
 *.test

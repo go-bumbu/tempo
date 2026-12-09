@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,6 +45,27 @@ func newTestSchedulerInterval(t *testing.T, every time.Duration) (*Scheduler, *M
 		_ = s.ShutDown(ctx)
 	})
 	return s, st, enq
+}
+
+// expiredCron parses, but its year field holds only past years, so it never
+// fires again.
+const expiredCron = "0 0 0 1 1 ? 2020"
+
+// cronAwareTrigger is a trigger builder for tests that need the cron to matter.
+// It builds the real cron trigger, so a bad or expired expression fails exactly
+// as in production, and swaps a live one for a SimpleTrigger firing every
+// interval, so tests need not wait for cron's one-second granularity.
+func cronAwareTrigger(every time.Duration) func(expr string) (quartz.Trigger, error) {
+	return func(expr string) (quartz.Trigger, error) {
+		cron, err := quartz.NewCronTriggerWithLoc(expr, time.UTC)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := cron.NextFireTime(time.Now().UnixNano()); err != nil {
+			return cron, nil
+		}
+		return quartz.NewSimpleTrigger(every), nil
+	}
 }
 
 // jobKeys returns the string keys of every job currently registered.
@@ -255,6 +279,78 @@ func TestStart(t *testing.T) {
 	})
 }
 
+// TestStartSkipsSchedulesItCannotRegister pins what happens to an enabled
+// schedule whose cron never fires again, or is invalid. Create refuses both, so
+// one reaches the store only by a direct write: stored before its last date
+// passed, by an older version, or restored from a backup. Start must skip it
+// with a log line that says why, and run the others.
+func TestStartSkipsSchedulesItCannotRegister(t *testing.T) {
+	tests := []struct {
+		name    string
+		cron    string
+		wantMsg string
+	}{
+		{name: "expired cron", cron: expiredCron, wantMsg: "skipping schedule: cron never fires again"},
+		// Not month 0: quartz expires it at once, which would hide whether the
+		// range check ran. Without the check, month 13 fires every 1 January.
+		{name: "cron with a value out of range", cron: "0 0 0 1 13,13 ?", wantMsg: "skipping schedule: cron is invalid"},
+		// Without the date check, 30 February fires on 1 or 2 March.
+		{name: "cron with a date that never exists", cron: "0 0 0 30 2 ?", wantMsg: "skipping schedule: cron is invalid"},
+		// Without the check, L-31 fires on a wrong day every month.
+		{name: "cron with an L-n day no month has", cron: "0 0 0 L-31 * ?", wantMsg: "skipping schedule: cron is invalid"},
+		// A 5-field row, written by SQL: without the check, 7-SAT fires every day.
+		{name: "5-field cron with a range from 7 to another day", cron: "0 3 * * 7-SAT", wantMsg: "skipping schedule: cron is invalid"},
+		// Without the check, go-quartz recurses until the stack overflows.
+		{name: "cron with no month that has a fifth Saturday", cron: "0 0 1 ? 2 7#5 2025,2036,2037", wantMsg: "skipping schedule: cron is invalid"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := NewMemStore()
+			bad := Schedule{ID: uuid.New(), TaskName: "old", Cron: tc.cron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+			valid := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 0 2 * * *", Enabled: true, CreatedAt: time.Unix(2, 0)}
+			if err := st.Save(ctx, bad); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := st.Save(ctx, valid); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			log, buf := captureLogger()
+			enq := &fakeEnqueuer{}
+			s, err := New(Cfg{Store: st, Enqueuer: enq, Logger: log})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			s.newTrigger = cronAwareTrigger(10 * time.Millisecond)
+			if err := s.Start(ctx); err != nil {
+				t.Fatalf("expected the bad row to be skipped, not to fail Start: %v", err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = s.ShutDown(ctx)
+			})
+
+			for _, c := range waitForCalls(t, enq, 1) {
+				if c.name != valid.TaskName {
+					t.Errorf("expected only %q to fire, got %q", valid.TaskName, c.name)
+				}
+			}
+			if !strings.Contains(buf.String(), `level=WARN msg="`+tc.wantMsg+`" component=tempo/schedule scheduleId=`+bad.ID.String()) {
+				t.Errorf("expected the bad schedule to be logged with %q, got:\n%s", tc.wantMsg, buf.String())
+			}
+			got, err := s.Get(ctx, bad.ID)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !got.Enabled || got.NextFireAt != nil {
+				t.Errorf("expected the store untouched and no next fire, got Enabled=%v NextFireAt=%v", got.Enabled, got.NextFireAt)
+			}
+		})
+	}
+}
+
 // TestStartFailureIsCleanAndRetryable pins what a failed Start leaves behind. A
 // scheduler left "started" with quartz running and zero jobs is the exact state
 // to avoid: every write method passes its guard, and a caller who retries Start
@@ -338,6 +434,100 @@ func TestReload(t *testing.T) {
 			t.Errorf("expected the store error, got %v", err)
 		}
 	})
+}
+
+// TestReloadLogsWhyAScheduleIsSkipped pins that each reason a row is skipped
+// gets its own message, so an operator can tell a broken cron from an expired
+// one.
+func TestReloadLogsWhyAScheduleIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name       string
+		cron       string
+		newTrigger func(expr string) (quartz.Trigger, error)
+		wantMsg    string
+		// notInvalid marks a failure that is not an invalid cron: its error
+		// must neither wrap ErrInvalidCron nor read like one.
+		notInvalid bool
+	}{
+		{
+			name:       "expired cron",
+			cron:       expiredCron,
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron never fires again",
+		},
+		{
+			name:       "cron that does not parse",
+			cron:       "not a cron",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name:       "cron with a value out of range",
+			cron:       "0 0 0 1 13,13 ?",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name:       "cron with a date that never exists",
+			cron:       "0 0 0 31 4 ?",
+			newTrigger: cronAwareTrigger(time.Hour),
+			wantMsg:    "skipping schedule: cron is invalid",
+		},
+		{
+			name: "trigger builder that cannot parse the cron",
+			cron: "0 0 2 * * *",
+			newTrigger: func(string) (quartz.Trigger, error) {
+				return nil, fmt.Errorf("%w: boom", quartz.ErrCronParse)
+			},
+			wantMsg: "skipping schedule: cron is invalid",
+		},
+		{
+			name: "any other failure",
+			cron: "0 0 2 * * *",
+			newTrigger: func(string) (quartz.Trigger, error) {
+				return nil, errors.New("trigger boom")
+			},
+			wantMsg:    "skipping schedule",
+			notInvalid: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewMemStore()
+			sch := Schedule{ID: uuid.New(), TaskName: "scan", Cron: tc.cron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+			if err := st.Save(ctx, sch); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			log, buf := captureLogger()
+			s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: log})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			s.newTrigger = tc.newTrigger
+			if err := s.Reload(ctx); err != nil {
+				t.Fatalf("expected the row to be skipped, not to fail Reload: %v", err)
+			}
+			want := `level=WARN msg="` + tc.wantMsg + `" component=tempo/schedule scheduleId=` + sch.ID.String()
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("expected a line containing\n%s\ngot:\n%s", want, buf.String())
+			}
+			if tc.notInvalid {
+				s.mu.Lock()
+				err := s.scheduleLocked(sch)
+				s.mu.Unlock()
+				if err == nil {
+					t.Fatal("expected the registration to fail")
+				}
+				if errors.Is(err, ErrInvalidCron) {
+					t.Errorf("expected an error that does not wrap ErrInvalidCron, got %v", err)
+				}
+				if strings.Contains(err.Error(), "invalid cron") {
+					t.Errorf("expected a message that does not read as an invalid cron, got %q", err)
+				}
+			}
+		})
+	}
 }
 
 func TestReadsReportNextFireAt(t *testing.T) {
@@ -590,8 +780,8 @@ func TestCreate(t *testing.T) {
 
 	t.Run("rejects an invalid cron before touching the store", func(t *testing.T) {
 		s, st, _ := newTestScheduler(t)
-		if _, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "not a cron", Enabled: true}); err == nil {
-			t.Fatal("expected an error for an invalid cron")
+		if _, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "not a cron", Enabled: true}); !errors.Is(err, ErrInvalidCron) {
+			t.Fatalf("expected ErrInvalidCron, got %v", err)
 		}
 		list, _ := st.List(ctx)
 		if len(list) != 0 {
@@ -650,6 +840,122 @@ func TestCreateUndoesTheSaveWhenRegistrationFails(t *testing.T) {
 	if len(list) != 0 {
 		t.Errorf("expected the save to be undone, got %d schedules", len(list))
 	}
+}
+
+// TestWritesRejectAnExpiredCron pins that a cron whose dates have all passed is
+// reported with ErrCronExpired, so callers need not import go-quartz, while
+// quartz.ErrTriggerExpired stays in the chain for callers that match it already.
+func TestWritesRejectAnExpiredCron(t *testing.T) {
+	ctx := context.Background()
+	wantExpired := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrCronExpired) {
+			t.Errorf("expected ErrCronExpired, got %v", err)
+		}
+		if !errors.Is(err, quartz.ErrTriggerExpired) {
+			t.Errorf("expected quartz.ErrTriggerExpired in the chain, got %v", err)
+		}
+	}
+	newScheduler := func(t *testing.T) (*Scheduler, *MemStore) {
+		t.Helper()
+		s, st, _ := newTestScheduler(t)
+		s.newTrigger = cronAwareTrigger(time.Hour)
+		return s, st
+	}
+
+	t.Run("create", func(t *testing.T) {
+		s, st := newScheduler(t)
+		_, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: expiredCron, Enabled: true})
+		wantExpired(t, err)
+		if list, _ := st.List(ctx); len(list) != 0 {
+			t.Errorf("expected nothing to be persisted, got %d schedules", len(list))
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		s, st := newScheduler(t)
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "0 2 * * *", Enabled: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		updated := created.Schedule
+		updated.Cron = expiredCron
+		_, err = s.Update(ctx, updated)
+		wantExpired(t, err)
+		stored, _ := st.Get(ctx, created.ID)
+		if !reflect.DeepEqual(stored, created.Schedule) {
+			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, created.Schedule)
+		}
+		if !hasJob(t, s, created.ID) {
+			t.Error("expected the previous job to stay registered")
+		}
+	})
+
+	t.Run("set enabled", func(t *testing.T) {
+		s, st := newScheduler(t)
+		// A disabled schedule is not registered, so an expired cron is accepted.
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: expiredCron, Enabled: false})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		_, err = s.SetEnabled(ctx, created.ID, true)
+		wantExpired(t, err)
+		stored, _ := st.Get(ctx, created.ID)
+		if !reflect.DeepEqual(stored, created.Schedule) {
+			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, created.Schedule)
+		}
+	})
+}
+
+// TestCreateBeforeADaylightSavingGapFiresAfterIt pins that a cron created in
+// the last minutes before a change that skips an hour is not refused as
+// expired, and fires after the change. New York skips 02:00 EST to 03:00 EDT
+// on 2026-03-08: go-quartz asks `*/5` for 02:00, which time.Date makes
+// 01:00 EST, before now, and reports expired.
+func TestCreateBeforeADaylightSavingGapFiresAfterIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		newYork := loadLocation(t, "America/New_York")
+		time.Sleep(time.Until(time.Date(2026, 3, 8, 6, 55, 0, 0, time.UTC))) // 01:55 EST
+		enq := &fakeEnqueuer{}
+		s, err := New(Cfg{Store: NewMemStore(), Enqueuer: enq, Logger: quietLogger(), Location: newYork})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Shut down in the bubble even when the test fails, so its goroutines
+		// exit.
+		t.Cleanup(func() {
+			if err := s.ShutDown(ctx); err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+		wantNext := func(t *testing.T, got ScheduleInfo, want time.Time) {
+			t.Helper()
+			if got.NextFireAt == nil || !got.NextFireAt.Equal(want) {
+				t.Fatalf("expected the next fire at %v, got %v", want, got.NextFireAt)
+			}
+		}
+
+		created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "*/5 * * * *", Enabled: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantNext(t, created, time.Date(2026, 3, 8, 3, 0, 0, 0, edt))
+
+		time.Sleep(time.Until(time.Date(2026, 3, 8, 3, 1, 0, 0, edt)))
+		synctest.Wait() // the fire at 03:00 EDT has run
+		if got := len(enq.snapshot()); got != 1 {
+			t.Errorf("got %d fires, want 1", got)
+		}
+		got, err := s.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantNext(t, got, time.Date(2026, 3, 8, 3, 5, 0, 0, edt))
+	})
 }
 
 // TestSchedulerConcurrentCreates guards that the Scheduler's write path is
@@ -832,6 +1138,120 @@ func TestUpdateRestoresThePreviousRecordWhenRegistrationFails(t *testing.T) {
 	}
 }
 
+// newRestoreScheduler starts a Scheduler over st holding an enabled schedule
+// with cron, which Start cannot register, written straight to the store since
+// Create refuses it, and returns it with the captured log.
+func newRestoreScheduler(t *testing.T, st Store, cron string) (*Scheduler, Schedule, *logBuffer) {
+	t.Helper()
+	ctx := context.Background()
+	prev := Schedule{ID: uuid.New(), TaskName: "scan", Cron: cron, Enabled: true, CreatedAt: time.Unix(1, 0)}
+	if err := st.Save(ctx, prev); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	log, buf := captureLogger()
+	s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: log})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s.newTrigger = cronAwareTrigger(time.Hour)
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+	return s, prev, buf
+}
+
+// TestRestoringAnUnregisteredScheduleIsNotAnError pins that a rollback whose
+// previous schedule has expired, or whose stored cron is invalid, logs at Info,
+// not Error: Start skipped the previous schedule, so it had no job before the
+// write either, and the store and the running jobs are still in step.
+func TestRestoringAnUnregisteredScheduleIsNotAnError(t *testing.T) {
+	ctx := context.Background()
+	prevs := []struct {
+		name    string
+		cron    string
+		wantMsg string
+	}{
+		{name: "expired cron", cron: expiredCron, wantMsg: "previous schedule has expired; nothing to restore"},
+		{name: "invalid cron", cron: "not a cron", wantMsg: "previous schedule's cron is invalid; nothing to restore"},
+	}
+	for _, p := range prevs {
+		wantLog := func(t *testing.T, buf *logBuffer, id uuid.UUID) {
+			t.Helper()
+			out := buf.String()
+			if strings.Contains(out, "level=ERROR") {
+				t.Errorf("expected no Error, got:\n%s", out)
+			}
+			want := `level=INFO msg="` + p.wantMsg + `" component=tempo/schedule scheduleId=` + id.String()
+			if !strings.Contains(out, want) {
+				t.Errorf("expected a line containing\n%s\ngot:\n%s", want, out)
+			}
+		}
+
+		t.Run(p.name+"/update to an expired cron", func(t *testing.T) {
+			st := NewMemStore()
+			s, prev, buf := newRestoreScheduler(t, st, p.cron)
+			updated := prev
+			updated.Cron = "0 0 0 1 1 ? 2021"
+			if _, err := s.Update(ctx, updated); !errors.Is(err, ErrCronExpired) {
+				t.Fatalf("expected ErrCronExpired, got %v", err)
+			}
+			wantLog(t, buf, prev.ID)
+			stored, _ := st.Get(ctx, prev.ID)
+			if !reflect.DeepEqual(stored, prev) {
+				t.Errorf("expected the previous record to be restored:\n got %+v\nwant %+v", stored, prev)
+			}
+		})
+
+		t.Run(p.name+"/failed delete", func(t *testing.T) {
+			wantErr := errors.New("db is readonly")
+			st := &storeWithFailingDelete{MemStore: NewMemStore(), deleteErr: wantErr}
+			s, prev, buf := newRestoreScheduler(t, st, p.cron)
+			if err := s.Delete(ctx, prev.ID); !errors.Is(err, wantErr) {
+				t.Fatalf("expected the store error, got %v", err)
+			}
+			wantLog(t, buf, prev.ID)
+			stored, _ := st.Get(ctx, prev.ID)
+			if !reflect.DeepEqual(stored, prev) {
+				t.Errorf("expected the record to stay in the store:\n got %+v\nwant %+v", stored, prev)
+			}
+		})
+	}
+}
+
+// TestRestoreFailureIsAnError is the counterpart of the test above: a restore
+// that fails for any other reason leaves the store and the running jobs out of
+// step, and stays an Error.
+func TestRestoreFailureIsAnError(t *testing.T) {
+	ctx := context.Background()
+	log, buf := captureLogger()
+	s, err := New(Cfg{Store: NewMemStore(), Enqueuer: &fakeEnqueuer{}, Logger: log})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s.newTrigger = cronAwareTrigger(time.Hour)
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+	created, err := s.Create(ctx, Schedule{TaskName: "scan", Cron: "0 2 * * *", Enabled: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Every registration now fails, the restore included.
+	s.newTrigger = func(string) (quartz.Trigger, error) { return nil, errors.New("trigger boom") }
+	updated := created.Schedule
+	updated.Cron = "0 5 * * *"
+	if _, err := s.Update(ctx, updated); err == nil {
+		t.Fatal("expected the update to fail")
+	}
+	want := `level=ERROR msg="could not restore the previous job" component=tempo/schedule scheduleId=` + created.ID.String()
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("expected a line containing\n%s\ngot:\n%s", want, buf.String())
+	}
+}
+
 func TestSetEnabled(t *testing.T) {
 	ctx := context.Background()
 
@@ -887,6 +1307,65 @@ func TestSetEnabled(t *testing.T) {
 			t.Errorf("expected ErrScheduleNotFound, got %v", err)
 		}
 	})
+
+	t.Run("refuses to enable a stored cron that does not parse", func(t *testing.T) {
+		st := NewMemStore()
+		// Written straight to the store, since Create refuses it.
+		prev := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "not a cron", Enabled: false, CreatedAt: time.Unix(1, 0)}
+		if err := st.Save(ctx, prev); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// The real trigger builder, so the error is the one production returns.
+		s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: quietLogger()})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := s.Start(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		t.Cleanup(func() { _ = s.ShutDown(ctx) })
+
+		_, err = s.SetEnabled(ctx, prev.ID, true)
+		if !errors.Is(err, ErrInvalidCron) {
+			t.Errorf("expected ErrInvalidCron, got %v", err)
+		}
+		if !errors.Is(err, quartz.ErrCronParse) {
+			t.Errorf("expected quartz.ErrCronParse in the chain, got %v", err)
+		}
+		stored, _ := st.Get(ctx, prev.ID)
+		if !reflect.DeepEqual(stored, prev) {
+			t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, prev)
+		}
+	})
+}
+
+// TestSetEnabledRefusesAStoredRangeFromSeven pins that SetEnabled checks the
+// day-of-week field of a stored 5-field cron as written, as ValidateCron does.
+// go-quartz alone takes the untranslated 7-SAT, in Quartz Saturday only.
+func TestSetEnabledRefusesAStoredRangeFromSeven(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemStore()
+	// Written straight to the store, since Create refuses it.
+	prev := Schedule{ID: uuid.New(), TaskName: "scan", Cron: "0 3 * * 7-SAT", Enabled: false, CreatedAt: time.Unix(1, 0)}
+	if err := st.Save(ctx, prev); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	s, err := New(Cfg{Store: st, Enqueuer: &fakeEnqueuer{}, Logger: quietLogger()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() { _ = s.ShutDown(ctx) })
+
+	if _, err := s.SetEnabled(ctx, prev.ID, true); !errors.Is(err, ErrInvalidCron) {
+		t.Errorf("expected ErrInvalidCron, got %v", err)
+	}
+	stored, _ := st.Get(ctx, prev.ID)
+	if !reflect.DeepEqual(stored, prev) {
+		t.Errorf("expected the stored schedule to be unchanged:\n got %+v\nwant %+v", stored, prev)
+	}
 }
 
 func TestDelete(t *testing.T) {

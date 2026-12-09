@@ -59,9 +59,28 @@ func quietLogger() *slog.Logger {
 // captureLogger is quietLogger's counterpart for tests that need to inspect
 // what was logged: same slog.NewTextHandler construction, but writing to a
 // buffer instead of discarding.
-func captureLogger() (*slog.Logger, *bytes.Buffer) {
-	var buf bytes.Buffer
-	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
+func captureLogger() (*slog.Logger, *logBuffer) {
+	buf := &logBuffer{}
+	return slog.New(slog.NewTextHandler(buf, nil)), buf
+}
+
+// logBuffer is a bytes.Buffer that is safe for concurrent use, since quartz
+// workers log fires while a test reads what was logged.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestEnqueueJobExecute(t *testing.T) {
